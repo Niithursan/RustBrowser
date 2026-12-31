@@ -103,6 +103,9 @@ struct Header {
     orientation: Orientation,
     /// The most memory that decoding it takes at once, in bytes, its pixels included.
     working: usize,
+    /// How many coefficients decoding goes through, if the file has it go through them more
+    /// than once.
+    coefficients: usize,
 }
 
 impl Header {
@@ -132,6 +135,13 @@ impl Header {
 
     fn bytes(&self) -> usize {
         bytes_of(self.width, self.height)
+    }
+
+    /// How long decoding it takes, in bytes of pixels that take as long. Files as programs
+    /// make them go by their size alone: with three colours in ten scans, a pixel has 7.6
+    /// coefficients to go through, and four bytes.
+    fn time(&self) -> usize {
+        self.bytes().max(self.coefficients / 2)
     }
 
     /// The most memory that decoding and halving it takes at once.
@@ -856,6 +866,39 @@ const MOST_SCALED: usize = 256;
 
 type ScaledKey = (Key, [Side; 2]);
 
+/// Whether the whole of a scaled picture of so many bytes is worth making, which is when most
+/// of it is drawn anyway, if all that are kept take at most `most`.
+fn is_made_whole(whole: usize, shown: usize, most: usize) -> bool {
+    whole <= most / 2 && whole / 4 <= shown
+}
+
+/// What finding out which pixels make up one column or row takes, in pixels.
+const EACH_LINE: usize = 16;
+
+/// How many pixels are read and made at most to scale a picture of this size to `sides` for a
+/// tile of so many columns and rows. It does not go by which copies are kept.
+fn cost(own: (u32, u32), [across, down]: [Side; 2], columns: usize, rows: usize) -> usize {
+    if (across.length, down.length) == own {
+        return 0;
+    }
+    let whole = bytes_of(across.length, down.length);
+    let shown = columns.saturating_mul(rows).saturating_mul(4);
+    let is_whole = is_made_whole(whole, shown, MAX_SCALED);
+    let side = |of: Side, own: u32, asked: usize| {
+        let length = of.length as usize;
+        let made = if is_whole { length } else { asked.min(length) };
+        // Those under them.
+        let read = made.saturating_mul(own as usize).div_ceil(length.max(1));
+        [made, read.max(made)]
+    };
+    let [wide, wide_read] = side(across, own.0, columns);
+    let [high, high_read] = side(down, own.1, rows);
+    let read = wide_read.saturating_mul(high_read);
+    let lines = wide.saturating_add(high).saturating_mul(EACH_LINE);
+    read.saturating_add(wide.saturating_mul(high))
+        .saturating_add(lines)
+}
+
 /// The scaled pictures a page has drawn, kept for the next drawing. The ones not
 /// used for longest go first.
 #[derive(Debug, Default)]
@@ -901,28 +944,6 @@ impl Bitmap {
             columns,
             rows,
         }
-    }
-
-    /// How many pixels are read and made at most to scale it to `sides` for a tile of so many
-    /// columns and rows. It does not go by which copies are kept.
-    fn cost(&self, [across, down]: [Side; 2], columns: usize, rows: usize) -> usize {
-        if (across.length, down.length) == (self.width, self.height) {
-            return 0;
-        }
-        let whole = bytes_of(across.length, down.length);
-        let shown = columns.saturating_mul(rows).saturating_mul(4);
-        let is_whole = whole <= MAX_SCALED / 2 && whole / 4 <= shown;
-        let side = |of: Side, own: u32, asked: usize| {
-            let length = of.length as usize;
-            let made = if is_whole { length } else { asked.min(length) };
-            // Those under them.
-            let read = made.saturating_mul(own as usize).div_ceil(length.max(1));
-            [made, read.max(made)]
-        };
-        let [wide, wide_read] = side(across, self.width, columns);
-        let [high, high_read] = side(down, self.height, rows);
-        let read = wide_read.saturating_mul(high_read);
-        read.saturating_add(wide.saturating_mul(high))
     }
 
     /// The same as [`Scaled::tile`] in the cheapest way: for each pixel the nearest one of
@@ -1000,11 +1021,10 @@ impl Scaled {
             return bitmap.whole((columns, rows));
         }
         let cost = width.saturating_mul(height).saturating_mul(4);
-        // The whole is worth making when most of it is drawn anyway.
         let shown = columns.len().saturating_mul(rows.len()).saturating_mul(4);
         let most = most.min(MAX_SCALED);
         let key = (key, sides);
-        if cost > most / 2 || (cost / 4 > shown && !self.has(key)) {
+        if !is_made_whole(cost, shown, most) && !(cost <= most / 2 && self.has(key)) {
             let (wide, columns) = distinct(columns);
             let (high, rows) = distinct(rows);
             return Tile {
@@ -1422,25 +1442,26 @@ pub mod tests {
 
     #[test]
     fn what_a_scaled_picture_costs_goes_by_what_is_read_and_made() {
-        let picture = rgba(100, 100, &[[9; 4]; 10_000]);
         let cost = |[width, height]: [u32; 2], columns, rows| {
             let sides = [width, height].map(|length| Side {
                 length,
                 repeats: false,
             });
-            picture.cost(sides, columns, rows)
+            cost((100, 100), sides, columns, rows)
         };
+        let lines = |lines: usize| EACH_LINE * lines;
         assert_eq!(cost([100, 100], 100, 100), 0);
-        assert_eq!(cost([50, 50], 50, 50), 100 * 100 + 50 * 50);
+        assert_eq!(cost([50, 50], 50, 50), 100 * 100 + 50 * 50 + lines(100));
         // All of it is read for one row.
-        assert_eq!(cost([100, 1], 100, 1), 100 * 100 + 100);
-        assert_eq!(cost([200, 200], 200, 200), 2 * 200 * 200);
+        assert_eq!(cost([100, 1], 100, 1), 100 * 100 + 100 + lines(101));
+        let twice = 2 * 200 * 200 + lines(400);
+        assert_eq!(cost([200, 200], 200, 200), twice);
         // The whole is made when at least a quarter shows, and otherwise only that.
-        assert_eq!(cost([200, 200], 200, 50), 2 * 200 * 200);
-        assert_eq!(cost([200, 200], 200, 49), 2 * 200 * 49);
+        assert_eq!(cost([200, 200], 200, 50), twice);
+        assert_eq!(cost([200, 200], 200, 49), 2 * 200 * 49 + lines(249));
         // One that repeats does not cost more for that.
-        assert_eq!(cost([200, 200], 5000, 5000), 2 * 200 * 200);
-        assert_eq!(cost([u32::MAX, u32::MAX], 1000, 1000), 2 * 1000 * 1000);
+        assert_eq!(cost([200, 200], 5000, 5000), twice);
+        assert_eq!(cost([u32::MAX; 2], 1000, 1000), 2_000_000 + lines(2000));
     }
 
     #[test]

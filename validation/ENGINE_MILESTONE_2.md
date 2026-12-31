@@ -156,8 +156,9 @@ the same as Edge's at that width.
 
 - **Copying a whole page of GOV.UK** (Ctrl+A, then Ctrl+C) loses one space beside a small drawing (issue #338). Copying a
   paragraph is not affected.
-- A hostile or very unusual JPEG can keep its tab busy for seconds (issue #298). The browser then
-  asks whether to wait or close the page. If that happens on one of these sites, it is a fail.
+- A hostile or very unusual JPEG can keep its tab busy for seconds: over 6 in builds
+  before the fix of issue #298, under 4 after it. After 5 seconds the browser asks whether to
+  wait or close the page. If that happens on one of these sites, it is a fail.
 
 ## Afterwards
 

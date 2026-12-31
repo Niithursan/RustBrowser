@@ -466,7 +466,8 @@ How each page process is kept apart and held to its limits:
   file go through together has a limit, counted before it is decoded: the worst file within it
   took 3.6 seconds in one step, so a slow computer can still show that the page does not
   answer. One drawing reads and makes at most 256 million pixels to scale pictures; past that
-  they are scaled in the cheapest way. Compressed text and colour profiles are skipped. A file that a decoder refuses, or
+  they are scaled in the cheapest way. How long decoding takes also decides how many pictures
+  one drawing decodes. Compressed text and colour profiles are skipped. A file that a decoder refuses, or
   panics on, shows as missing; the panic is caught there and the page goes on.
 - **Pictures written into an address (`data:`).** The page process reads these itself, and
   the browser never sees them. They are pictures only: a `data:` style sheet is missing and

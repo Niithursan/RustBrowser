@@ -22,7 +22,8 @@ const MOST_SCANS: usize = 100;
 /// The most coefficients that all scans of a file may go through together, [`BESIDE`]
 /// included. Without any data they go through all of them, so a few bytes can ask for much.
 /// The largest picture that is made as programs make them, with three colours and ten scans,
-/// takes 489 for each block of the largest colour. One with more is broken. The worst file
+/// takes 489 for each block of the largest colour. One with more is broken: with four colours
+/// (836) past about 40 megapixels, with red, green and blue as they are (627) past about 53. The worst file
 /// within it takes 3.6 seconds on a PC of 2026, and nothing can stop between two scans.
 const MOST_WORK: usize = 500 * (MAX_PIXELS as usize / 64);
 /// How many coefficients a block counts more than a scan has of it: passing over it takes
@@ -57,8 +58,10 @@ pub fn header(file: &[u8]) -> Option<Header> {
     let pixels = bytes_of(width, height);
     let mut working = pixels;
     let scans = from_first_scan(&mut decoder, file, components);
+    let mut coefficients = 0;
     if !(info.sof.is_sequential_dct() && in_one_scan(scans, components)) {
-        if work(&mut decoder, scans)? > MOST_WORK {
+        coefficients = work(&mut decoder, scans)?;
+        if coefficients > MOST_WORK {
             return None;
         }
         // Every scan adds to the coefficients, so all of them are kept until the last one.
@@ -82,6 +85,7 @@ pub fn header(file: &[u8]) -> Option<Header> {
         height,
         orientation,
         working,
+        coefficients,
     })
 }
 
@@ -121,8 +125,8 @@ fn in_one_scan(scans: &[u8], components: usize) -> bool {
 }
 
 /// How many coefficients the scans go through together. Everything that looks like the start
-/// of one counts, so there are never more than that: between scans, only what other programs
-/// add can look like it.
+/// of one counts, so there are never more than that. What programs add between scans can look
+/// like it, and those of a second picture behind this one count as if they were of this one.
 fn work(decoder: &mut Decoder<'_>, scans: &[u8]) -> Option<usize> {
     let is_sequential = decoder.info()?.sof.is_sequential_dct();
     let layout = decoder.raw_output().layout()?;
@@ -198,7 +202,7 @@ fn add_opacity(pixels: &mut [u8]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// A scan of all colours, or of the first one alone when it is not of the averages of
@@ -233,6 +237,11 @@ mod tests {
         }
         file.extend([0xff, 0xd9]);
         file
+    }
+
+    /// A small file that takes as long as one with thirteen times its pixels.
+    pub fn slow(side: u16) -> Vec<u8> {
+        file(0xc2, side, 1, &[&[AVERAGES][..], &[ALL; 98]].concat())
     }
 
     /// The scans that programs write, for three colours. The last two are taken for the first
@@ -283,6 +292,16 @@ mod tests {
         // A smaller one may have more of them.
         assert!(is_read(2048, 1, &grey(99)));
         assert!(!is_read(16_384, 3, &[AVERAGES; 100]));
+    }
+
+    #[test]
+    fn decoding_a_file_as_programs_make_it_counts_by_its_pixels() {
+        let header = |colours, scans: &[Scan]| header(&file(0xc2, 2048, colours, scans)).unwrap();
+        let usual = header(3, &USUAL);
+        assert_eq!(usual.time(), usual.bytes());
+        // More than one drawing decodes at once.
+        let slow = super::header(&slow(2048)).unwrap();
+        assert!(slow.time() > 12 * slow.bytes());
     }
 
     #[test]

@@ -51,6 +51,7 @@ pub fn header(file: &[u8]) -> Option<Header> {
         height,
         orientation: Orientation::default(),
         working: bytes_of(width, height).saturating_add(2 * TABLES),
+        coefficients: 0,
     })
 }
 

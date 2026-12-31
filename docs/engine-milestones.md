@@ -310,6 +310,8 @@ and 100 ms.
   causes listed under the public layout tests.
 - Printing, copying with formatting, copying pictures, and marking text with the keyboard.
 - HTTP/2, proxies, Brotli, and a cache on disk.
+- A JPEG made for it can still take 3.6 seconds in one step, and thousands of pictures as large
+  as the screen on top of each other over 5 seconds for each drawing.
 - Open issues: an inline SVG takes no room (#338); a style sheet that is used more than once is
   read again each time (#299); loading has no overall time limit (#297); titles sent without end keep the browser
   busy (#296); certificates and answers could be read more strictly (#301); three more Windows

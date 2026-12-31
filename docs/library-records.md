@@ -487,7 +487,8 @@ missing if that does not fit beside the page. A file has at most 100 scans, and 
 together go through at most 500 coefficients for each block of 64 megapixels, because a scan
 goes through the whole picture also when the file has no data for it. That is counted from the
 starts of the scans before anything is decoded. The largest picture with the ten scans that
-programs write takes 489. If it panics, only that picture is missing. It is fuzzed every night.
+programs write for three colours takes 489. With four colours it is 836, so such a file is
+missing past about 40 megapixels. If it panics, only that picture is missing. It is fuzzed every night.
 
 ## `gif` 0.14.2, for GIF pictures
 
