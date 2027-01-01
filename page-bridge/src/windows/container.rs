@@ -437,7 +437,7 @@ fn sid_text(sid: &Sid) -> Result<String, LockdownError> {
 ///
 /// # Safety
 /// `text` must point to one.
-unsafe fn copy_text(text: *const u16) -> String {
+pub(super) unsafe fn copy_text(text: *const u16) -> String {
     let mut length = 0;
     // SAFETY: reads up to the terminator the caller promises.
     let units = unsafe {

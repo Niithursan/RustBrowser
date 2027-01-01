@@ -197,7 +197,10 @@ fn a_crashed_browsers_container_is_cleared_at_the_next_start() {
     // As long as that browser lives, its container is its own.
     drop(launcher());
     assert!(browser.container.is_dir(), "a living browser's was deleted");
-    assert!(browser.stage.is_dir(), "a living browser's was deleted");
+    assert!(
+        browser.stage.is_dir(),
+        "a living browser's programs were deleted"
+    );
     browser.end();
     assert!(browser.container.is_dir(), "nothing was left to clear");
     drop(launcher());

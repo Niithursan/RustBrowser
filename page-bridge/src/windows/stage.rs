@@ -4,15 +4,15 @@
 //! page process's memory. So the folder is not in the person's temporary folder, whose path
 //! names their account, but in the one that all accounts of the computer share. Everybody
 //! may make folders there, so this one is made with an access list of its own that lets in
-//! nobody but its owner, administrators and the system.
+//! nobody but the person, administrators and the system.
 //!
 //! Nothing else clears that shared folder. As with containers, a browser holds a mutex with
 //! its folder's name for as long as it lives, and the next one deletes those without.
 
-use super::{LockdownError, check, container, refuse, wide, wide_path};
+use super::{LockdownError, check, container, refuse, token_value, wide, wide_path};
 use std::{
     fs,
-    os::windows::io::OwnedHandle,
+    os::windows::io::{FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     ptr,
     time::Duration,
@@ -20,16 +20,24 @@ use std::{
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::{
-        Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
-        SECURITY_ATTRIBUTES,
+        Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            SDDL_REVISION_1,
+        },
+        SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
     Storage::FileSystem::CreateDirectoryW,
+    System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
 const PREFIX: &str = "rust-browser-page-";
-/// Everything to the system (`SY`), administrators (`BA`) and the owner (`OW`), for the
-/// folder and all in it, and nothing taken over from the folder around it (`P`).
-const ACCESS: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)";
+/// Everything to the system (`SY`), administrators (`BA`) and the person, whose SID follows,
+/// for the folder and all in it, and nothing taken over from the folder around it (`P`).
+///
+/// Not to the owner (`OW`): what a browser makes that runs as administrator belongs to that
+/// group, which its locked-down processes are not in. They could then not open the sentinel
+/// whatever their container may do, and its check would say nothing about the lockdown.
+const ACCESS: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;";
 
 /// Dropping it deletes the folder.
 pub(super) struct Stage {
@@ -101,8 +109,32 @@ fn shared() -> Result<PathBuf, LockdownError> {
         .ok_or_else(|| refuse("the folder all accounts share"))
 }
 
+/// The SID of the account this browser runs as.
+fn person() -> Result<String, LockdownError> {
+    let mut token = ptr::null_mut();
+    // SAFETY: the current process's pseudo-handle; Windows writes a new handle.
+    let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } != 0;
+    check(ok, "the browser's token")?;
+    // SAFETY: just opened, owned from here on.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let user = token_value(&token, TokenUser)?;
+    let mut text = ptr::null_mut();
+    // SAFETY: Windows filled the buffer with a TOKEN_USER, whose SID lies in it too, and
+    // writes a string freed below.
+    let ok = unsafe {
+        ConvertSidToStringSidW((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text)
+    } != 0;
+    check(ok, "name the person's account")?;
+    // SAFETY: a NUL-terminated string Windows just made, freed once after it was copied.
+    unsafe {
+        let copy = container::copy_text(text);
+        LocalFree(text.cast());
+        Ok(copy)
+    }
+}
+
 fn make_folder(folder: &Path) -> Result<(), LockdownError> {
-    let (path, access) = (wide_path(folder), wide(ACCESS));
+    let (path, access) = (wide_path(folder), wide(&format!("{ACCESS}{})", person()?)));
     let mut descriptor = ptr::null_mut();
     // SAFETY: a NUL-terminated text; Windows allocates the descriptor, freed below.
     let ok = unsafe {
@@ -171,20 +203,23 @@ mod tests {
     /// What everybody may do in the shared folder must not hold in this one, or another
     /// account could put a library beside the program.
     #[test]
-    fn only_the_owner_administrators_and_the_system_may_use_the_folder() {
+    fn only_the_person_administrators_and_the_system_may_use_the_folder() {
         let stage = Stage::new().unwrap();
         let file = stage.path().join("program");
         fs::write(&file, b"x").unwrap();
+        let name = stage.path().file_name().unwrap().to_str().unwrap();
+        let listed = |path: &Path, sid: &str| {
+            let mut icacls = std::process::Command::new("icacls");
+            let sid = format!("*{sid}");
+            let found = icacls.arg(path).arg("/findsid").arg(sid).output().unwrap();
+            assert!(found.status.success());
+            String::from_utf8_lossy(&found.stdout).contains(name)
+        };
         for path in [stage.path(), &file] {
-            let listed = std::process::Command::new("icacls")
-                .arg(path)
-                .arg("/findsid")
-                .arg("*S-1-5-32-545")
-                .output()
-                .unwrap();
-            let text = String::from_utf8_lossy(&listed.stdout).into_owned();
-            let name = stage.path().file_name().unwrap().to_str().unwrap();
-            assert!(listed.status.success() && !text.contains(name), "{text}");
+            assert!(!listed(path, "S-1-5-32-545"), "everybody: {path:?}");
+            // By name and not as the owner, which is a group for an administrator's browser.
+            assert!(listed(path, &person().unwrap()), "the person: {path:?}");
+            assert!(!listed(path, "S-1-3-4"), "the owner: {path:?}");
         }
     }
 }
