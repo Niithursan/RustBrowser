@@ -15,7 +15,7 @@ Research for #363 (map #358), done on 2027-01-01. Nothing of the project was bui
 
 - test262 needs no page. It can judge the engine from its first day, starting with the reader alone. We should run its files directly, not in the wrapped form that web-platform-tests offers.
 - `testharness.js`, which nearly all scripted page tests load, is one file of 5,209 lines in the syntax of ES2020. It has to parse as a whole before a single test runs, but it uses no classes, no generators and no modules.
-- In the areas a page script needs, 10,170 tests use it. 3,476 of them need only files: no special server, second host, frame, popup, worker or simulated input. Edge passes 92.4% of those, Ladybird 90.8%, Servo 71.9%.
+- In the areas a page script needs, 10,170 tests use it. 3,469 of them need only files: no special server, second host, frame, popup, worker or simulated input. Edge passes 92.4% of those, Ladybird 90.9%, Servo 72.0%.
 - Small interpreters do well on test262: of the newest 54,111 tests QuickJS passes 99% and Boa, written in Rust, 95%.
 
 ## What was used
@@ -33,7 +33,7 @@ Research for #363 (map #358), done on 2027-01-01. Nothing of the project was bui
 ### How I counted
 
 - **Which tests there are** comes from WPT's manifest, so one file can be several tests (`.any.js` runs in a window and in a worker).
-- **What a test needs** is found by searching its text, and that of every helper file it names, for words such as `iframe`, `window.open`, `.py` or `{{hosts`. This is a word search, not a reading: a helper that could open a frame counts as needing one. Needs are therefore more often overstated than missed, but a few can be missed.
+- **What a test needs** is found by searching its text, and that of every helper file it names, for words such as `iframe`, `window.open`, `.py` or `{{hosts`. This is a word search, not a reading: a helper that could open a frame counts as needing one. Needs are therefore more often overstated than missed, but a few can be missed. Every test file of the counted areas, and every helper the search found a name for, was checked to be on disk.
 - **Script-free picture tests** are found with the earlier research's script, unchanged. It gives that research's 22,578, 4,526 and 7,695 again, which is the check that it still works.
 - **test262** is counted by its own header fields.
 - **Shares** use the manifest's number of tests as the whole, so a test without a result counts as failed. "Passes" means every check inside the test passes.
@@ -101,24 +101,24 @@ Six steps, each needing more than the one before. In brackets: tests that also u
 
 | Step | Needs | Tests |
 | --- | --- | --- |
-| 0 | the files as they are | 4,606 (3,237) |
+| 0 | the files as they are | 4,598 (3,230) |
 | 1 | a page made around a `.any.js`, `.window.js` or `.worker.js` file | 1,105 (430) |
-| 2 | the same over `https` | 247 (43) |
-| 3 | answers made by WPT's Python server | 2,474 (770) |
-| 4 | several hosts, or HTTP/2 | 1,033 (286) |
-| 5 | `testdriver.js`, simulated input | 705 (482) |
-| All areas below | | 10,170 (5,248) |
+| 2 | the same over `https` | 229 (37) |
+| 3 | answers made by WPT's Python server | 2,469 (772) |
+| 4 | several hosts, or HTTP/2 | 1,064 (288) |
+| 5 | `testdriver.js`, simulated input | 705 (480) |
+| All areas below | | 10,170 (5,237) |
 
 The areas nearest to the question (the script prints all 31):
 
 | Area | Tests | 0 | 1 | 2 | 3 | 4 | 5 | Without frame, popup, worker |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Sending forms | 47 | 30 | 4 | 0 | 8 | 2 | 3 | 7 |
-| Form controls | 514 | 366 | 11 | 1 | 2 | 3 | 131 | 471 |
+| Form controls | 514 | 366 | 11 | 1 | 2 | 3 | 131 | 470 |
 | Cookies | 89 | 3 | 1 | 1 | 5 | 54 | 25 | 13 |
-| Navigation and history | 688 | 362 | 14 | 1 | 151 | 141 | 19 | 250 |
+| Navigation and history | 688 | 362 | 14 | 1 | 150 | 142 | 19 | 250 |
 | `url` | 79 | 12 | 62 | 0 | 5 | 0 | 0 | 46 |
-| `dom` | 833 | 583 | 109 | 2 | 22 | 7 | 110 | 681 |
+| `dom` | 833 | 583 | 109 | 2 | 22 | 7 | 110 | 680 |
 | `html/syntax` | 408 | 265 | 1 | 0 | 134 | 7 | 1 | 52 |
 | `html/dom` | 268 | 152 | 9 | 1 | 96 | 8 | 2 | 221 |
 | Script element, template, slot | 605 | 347 | 43 | 6 | 182 | 27 | 0 | 396 |
@@ -127,28 +127,28 @@ Three things stand out:
 
 - **Frames matter more than the server.** 33 of the 47 tests about sending forms load the answer in a frame, as do 355 of 408 in `html/syntax`. Frames are out of scope, so those stay closed however good the engine gets.
 - **Cookies stay nearly closed.** 79 of 89 fetch from the Python server, 55 need a second site and 55 a popup. Without them 13 are left, and only 5 of these need neither several hosts nor simulated input.
-- **Form controls are the best area.** 471 of 514 stand alone; 131 need simulated typing or clicking.
+- **Form controls are the best area.** 470 of 514 stand alone; 131 need simulated typing or clicking.
 
-### The first 3,476
+### The first 3,469
 
 Steps 0 and 1 without frames, popups, workers or features still marked tentative: `dom` 522, `css/selectors` 391, form controls 321, scripts and templates 280, `css/cssom` 244, `navigation-api` 239, `html/webappapis` 193, `css/cssom-view` 191, navigation 172, `html/dom` 115 and others.
 
-- 2,365 of them only use `test()`, which runs at once: no promises, timers or `async`. They are the natural first set.
-- 551 use `promise_test`, 489 `async_test`.
-- 2,199 use newer syntax themselves (`let`, `const`, arrows or classes) and 654 template strings, so an engine limited to old JavaScript does not get far.
+- 2,363 of them only use `test()`, which runs at once: no promises, timers or `async`. They are the natural first set.
+- 546 use `promise_test`, 489 `async_test`.
+- About 2,190 use newer syntax themselves (`let`, `const`, arrows or classes) and about 650 template strings (a word search, so at most), so an engine limited to old JavaScript does not get far.
 - 518 ask for layout or computed styles from the script.
 
 ## The least that `testharness.js` needs
 
 Found by reading the file and parsing it; **not tried in an engine**.
 
-**To read it.** A parser set to ES2019 refuses it at line 4591 (`??`); ES2020 takes it. Beside ES5 it uses `let` and `const` (37 declarations), arrows, one template string, default and rest parameters, `for of`, one array pattern, short property names, one `async` function with `await`, and `??` twice. It uses no classes, generators, spread, optional chaining or `import`. As it is one file, all of this has to parse even if it never runs.
+**To read it.** A parser set to ES2019 refuses it at line 4591 (`??`); ES2020 takes it. Beside ES5 it uses `let` and `const` (37 declarations), arrows, one template string, default and rest parameters, `for of`, one array pattern, short property names, one `async` function with `await`, and `??` twice. It uses no classes, generators, spread, optional chaining or `import`. As it is one file, all of this has to parse even if it never runs. `const`, an arrow and the template string do run, while the file loads (line 1389).
 
 **To load it in a page.** It looks for `document` in the global object and then needs, before the first test:
 
 - `window` and `self` with `addEventListener`, for `load`, `message`, `error` and `unhandledrejection`
 - `document.getElementsByTagName`, with `name` and `content` of `<meta>`
-- `setTimeout` and `clearTimeout`
+- `setTimeout`; `clearTimeout` is used if it is there, and the limit on a test's time needs it
 - from the language: closures, prototypes, `Object.create`, `Object.keys`, `call`, `apply`, `bind`, `arguments`, exceptions, array methods, regular expressions, `RegExp` made from a string, and `String.fromCharCode`
 
 **To run one `test()` and report it.**
@@ -160,7 +160,7 @@ Found by reading the file and parsing it; **not tried in an engine**.
 
 **For the other kinds.** `async_test` needs timers that really run. `promise_test` needs `Promise` and its queue. Simulated input needs `testdriver.js` (3,153 lines) and a file of our own behind it. In the form and cookie folders the calls are above all `Actions` (136 uses), `send_keys` (135), `click` (102), `bless` (77) and `delete_all_cookies` (14).
 
-**Without a page.** If there is no `document` and no worker, it takes itself to be in a plain shell: then it needs `Promise` at load, but no events or timers, as it has a stand-in for `setTimeout`. That could run some `.any.js` files before the DOM exists. It is a small gain, as test262 covers the language far better.
+**Without a page.** If there is no `document` and no worker, it takes itself to be in a plain shell: then it needs a global named `self` and `Promise` at load, but no events or timers, as it has a stand-in for `setTimeout`. That could run some `.any.js` files before the DOM exists. It is a small gain, as test262 covers the language far better.
 
 test262's own helpers, `assert.js` (184 lines) and `sta.js` (28), parse even as ES3, and so do `propertyHelper.js`, `compareArray.js` and `doneprintHandle.js`.
 
@@ -188,6 +188,8 @@ By its [INTERPRETING.md](https://github.com/tc39/test262/blob/b0f0d0972a66d8d356
 Flags: `generated` 17,107, `async` 5,624, `noStrict` 2,689, `module` 843, `onlyStrict` 680, `raw` 32. Negative: 4,680 at parsing, 40 at running, 34 at linking. 198 different feature tags are in use; 18,675 tests have none. The most used: `Temporal` 6,762, `destructuring-binding` 6,637, `async-iteration` 4,971, `class` 4,916, `generators` 4,129.
 
 ### Subsets for a growing engine
+
+The shares come from WPT's copy, which runs each test once (see below for what is wrong with it).
 
 | | Subset | Tests | Runs | Edge | Ladybird |
 | --- | --- | --- | --- | --- | --- |
@@ -226,13 +228,13 @@ Runs for WPT `9145fa2dc4` (2026-12-11, 31 commits before our pin; Ladybird's is 
 | Script element, template, slot | 605 | 93.9 | 93.7 | 85.1 | 70.4 | 84.6 | 81.7 | 63.8 |
 | `css/selectors` | 490 | 92.7 | 93.3 | 93.5 | 89.8 | 93.1 | 72.2 | 59.8 |
 | All areas counted | 10,170 | 87.7 | 88.0 | 84.1 | 76.4 | 82.5 | 66.1 | 54.9 |
-| **The first 3,476** | 3,476 | **92.4** | 92.9 | 89.9 | 82.9 | 90.8 | 71.9 | 59.8 |
+| **The first 3,469** | 3,469 | **92.4** | 92.9 | 90.1 | 83.1 | 90.9 | 72.0 | 59.9 |
 
-A test with 300 checks counts as failed for one of them. By checks instead of tests Edge has 94.3% in `url`, 91.8% in cookies and 95.5% in the first 3,476.
+A test with 300 checks counts as failed for one of them. By checks instead of tests Edge has 94.3% in `url`, 91.8% in cookies and 95.5% in the first 3,469.
 
 ### JavaScript alone
 
-test262.fyi, one computer, newest test262. I read its data files and did not repeat the runs.
+test262.fyi, one computer, newest test262. I read its data files ([index](https://data.test262.fyi/index.json), [built-ins](https://data.test262.fyi/built-ins.json), [versions](https://data.test262.fyi/meta.json)), which change daily, and did not repeat the runs.
 
 | Engine | All (54,111) | `language` (23,987) | `built-ins` (24,008) | `annexB` (1,074) | `intl402` (3,436) |
 | --- | --- | --- | --- | --- | --- |
@@ -240,7 +242,7 @@ test262.fyi, one computer, newest test262. I read its data files and did not rep
 | SpiderMonkey (Firefox) | 53,280 (98.5%) | 23,502 | 23,688 | 1,073 | 3,430 |
 | V8 (Edge, Chrome) | 52,842 (97.7%) | 23,345 | 23,497 | 1,023 | 3,401 |
 | Boa (Rust) | 51,626 (95.4%) | 23,491 | 23,002 | 1,000 | 2,718 |
-| Kiesel (Zig) | 51,304 (94.8%) | 22,808 | 23,620 | 648 | 2,769 |
+| Kiesel | 51,304 (94.8%) | 22,808 | 23,620 | 648 | 2,769 |
 | QuickJS-NG | 45,130 (83.4%) | 23,545 | 19,024 | 1,038 | 23 |
 | XS | 44,002 (81.3%) | 23,511 | 18,793 | 241 | 25 |
 | Nova (Rust) | 41,553 (76.8%) | 22,894 | 16,900 | 551 | 26 |
@@ -289,22 +291,22 @@ Proposed conditions: every cookie and form body row that applies passes, or is l
 
 ### Milestone 4
 
-1. **test262 directly, then the first 3,476 (recommended).**
+1. **test262 directly, then the first 3,469 (recommended).**
    - A runner of ours for test262, in worker processes with a time limit, like the layout tests.
    - Steps: A with the parser, then B, C and E. `Temporal`, `intl402`, threads, shared memory and proposals stay out and are reported as left out, never as passed.
-   - Then `testharness.js`: first the 2,365 tests that only use `test()`, then the rest of the 3,476.
+   - Then `testharness.js`: first the 2,363 tests that only use `test()`, then the rest of the 3,469.
    - Cookies, sending forms and navigation stay with our own server.
 2. WPT's own runner and server for everything. It gives figures that compare directly with wpt.fyi, but needs Python, WebDriver, the certificates, and code from the checkout run on our computers.
 3. test262 only. It says nothing about pages.
 
-Proposed conditions, for the owner to decide when the first results are known: at least 95% of E (Boa passes 96.8% of these three folders, even with what E leaves out); and for the 3,476 no number before the first run. Servo's 72% shows that a real engine can be far from Edge's 92%. The owner's list of real sites decides, as before.
+Proposed conditions, for the owner to decide when the first results are known: at least 95% of E (Boa passes 96.8% of these three folders, even with what E leaves out); and for the 3,469 no number before the first run. Servo's 72% shows that a real engine can be far from Edge's 92%. The owner's list of real sites decides, as before.
 
 ## Not proven
 
 - Nothing was run. What `testharness.js` needs comes from reading it; the first engine that loads it will show what I missed.
-- The needs of each test come from a word search. The 3,476 can contain tests that need more, and a few that need less are missing from it.
+- The needs of each test come from a word search. The 3,469 can contain tests that need more, and a few that need less are missing from it.
 - Names of features decide which pictures count, so some of the 127 will need more than their names say, as happened in both earlier milestones.
-- The numbers of test262.fyi and wpt.fyi are theirs. Edge's run and our pin are 31 commits apart; 10 of the 3,476 have no result there.
+- The numbers of test262.fyi and wpt.fyi are theirs. Edge's run and our pin are 31 commits apart; 10 of the 3,469 have no result there.
 - I did not check how long test262 takes in an interpreter. 81,192 runs (subset E) are many for each pull request; a smaller set for pull requests and all of it at night may be needed.
 
 ## The scripts
@@ -489,6 +491,31 @@ for r in s:
     if not {"async_test","promise_test","single or explicit done","timers"} & set(k) and "promise" not in r[4]: t0["sync only"] += 1; areas[r[1]] += 1
 print(c, t0); print(areas.most_common())
 print("by area", C(r[1] for r in s).most_common())
+```
+
+</details>
+
+<details>
+<summary><code>complete.py</code> (is every file the count reads there; <code>tree.txt</code> is <code>git ls-tree -r --name-only HEAD</code>)</summary>
+
+```python
+import json, os, re, posixpath, collections, importlib.util, sys
+tree = set(open("tree.txt", encoding="utf-8").read().split("\n"))
+src = open("scripts/count_wpt.py").read().split("\nmemo = {}")[0]
+sys.argv = ["x", "wpt", "manifest.json.gz", "runs", "none"]
+g = {}; exec(src, g)
+rows = json.load(open("rows2.json"))
+on = lambda p: os.path.exists(os.path.join("wpt", *p.split("/")))
+ps = {r[2] for r in rows}
+print("test files", len(ps), "not on disk", [p for p in ps if p in tree and not on(p)][:5], sum(not on(p) for p in ps))
+miss = collections.Counter(); who = collections.defaultdict(set)
+for p in {r[2] for r in rows if r[0] == "testharness"}:
+    for q, t in g["closure"](p):
+        if q.endswith((".json", ".txt", ".css", ".py", ".asis")): continue
+        for r in set(g["REF"].findall(t)):
+            n = posixpath.normpath(posixpath.join("" if r.startswith("/") else posixpath.dirname(q), r.lstrip("/")))
+            if n in tree and not on(n): miss[n] += 1; who[n].add(p)
+print("helpers in the tree but not on disk", len(miss), collections.Counter("/".join(m.split("/")[:2]) for m in miss).most_common(40)); print("tests touched", len(set().union(*who.values())) if who else 0)
 ```
 
 </details>
