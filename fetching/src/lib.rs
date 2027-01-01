@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
-use ureq::http::header::TRANSFER_ENCODING;
+use ureq::http::header::{CONTENT_LENGTH, TRANSFER_ENCODING};
 use ureq::http::{self, StatusCode, Uri, Version};
 use ureq::unversioned::resolver::Resolver;
 use ureq::unversioned::transport::Connector;
@@ -140,20 +140,20 @@ impl Fetcher {
         let (answered, answer) = mpsc::sync_channel(1);
         let answered = Arc::new(answered);
         cancel.waiting(Arc::downgrade(&answered))?;
-        let cancel = cancel.clone();
+        let asked = cancel.clone();
         // A thread of its own, because nothing can end a name lookup or this computer's
         // check of a certificate. It ends by itself when those do.
         let asking = thread::Builder::new()
             .name("fetching".to_owned())
             .spawn(move || {
-                connect::asking(deadline, cancel.clone());
+                connect::asking(deadline, asked.clone());
                 // Whoever asked may have given up.
-                let _ = answered.send(ask(&agent, sent, cancel));
+                let _ = answered.send(ask(&agent, sent, asked));
             })
             .map_err(|_| Failure::NoConnection)?;
         match answer.recv_timeout(self.patience.answer) {
             Ok(answer) => answer,
-            Err(RecvTimeoutError::Timeout) => Err(Failure::NoAnswer),
+            Err(RecvTimeoutError::Timeout) => Err(cancel.why_too_late()),
             // It never leaves without an answer but by a panic, which is not hidden.
             Err(RecvTimeoutError::Disconnected) => match asking.join() {
                 Ok(()) => Err(Failure::NoAnswer),
@@ -192,7 +192,7 @@ impl Drop for Fetcher {
 fn ask(agent: &ureq::Agent, request: http::Request<()>, cancel: Cancel) -> Answered {
     let answer = agent.run(request);
     let (head, body) = answer
-        .map_err(|error| failure(error, Failure::NoAnswer))?
+        .map_err(|error| failure(error, cancel.why_too_late()))?
         .into_parts();
     // The server would now speak something other than HTTP.
     if head.status == StatusCode::SWITCHING_PROTOCOLS {
@@ -202,6 +202,11 @@ fn ask(agent: &ureq::Agent, request: http::Request<()>, cancel: Cancel) -> Answe
     // the contents (RFC 9112, section 6.1).
     if head.version == Version::HTTP_10 && head.headers.contains_key(TRANSFER_ENCODING) {
         return Err(Failure::BadAnswer);
+    }
+    // The chunks count, but somebody in between may have gone by the length and then see
+    // another answer start elsewhere (RFC 9112, section 6.1).
+    if head.headers.contains_key(TRANSFER_ENCODING) && head.headers.contains_key(CONTENT_LENGTH) {
+        cancel.is_last_of_connection();
     }
     let headers = head.headers.iter();
     let answer = Answer {

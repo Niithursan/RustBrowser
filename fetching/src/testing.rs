@@ -6,11 +6,14 @@ use crate::connect::{Dial, Names, Tls};
 use crate::kept::Kept;
 use crate::{Answered, Cancel, Fetcher, LONGEST_KEPT, Patience, ask};
 use request_rules::{Failure, HTTP_PORT, HTTPS_PORT, Request};
-use rustls::pki_types::CertificateDer;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, SignatureScheme};
 use rustls_platform_verifier::Verifier;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 use ureq::Error;
 use ureq::config::Config;
@@ -63,9 +66,16 @@ pub fn certificate_file_from(
 
 impl Fetcher {
     pub fn for_test_server(server: TestServer) -> Result<Fetcher, Failure> {
+        Fetcher::with_slow_check(server, Duration::ZERO)
+    }
+
+    /// One for which the check of each certificate takes this much longer.
+    pub fn with_slow_check(server: TestServer, longer: Duration) -> Result<Fetcher, Failure> {
         let issuer = CertificateDer::from(server.issuer.clone());
-        let tls =
-            Tls::checked_by(|cryptography| Verifier::new_with_extra_roots([issuer], cryptography))?;
+        let tls = Tls::checked_by(|cryptography| {
+            let verifier = Verifier::new_with_extra_roots([issuer], cryptography)?;
+            Ok(Slowly { verifier, longer })
+        })?;
         let server = Arc::new(server);
         let dial = Dial {
             test: Some(server.clone()),
@@ -85,6 +95,52 @@ impl Fetcher {
     pub fn be_patient(&mut self, patience: Patience) {
         self.kept.keep_for(patience.unused);
         self.patience = patience;
+    }
+}
+
+/// This computer's own check, after a wait.
+#[derive(Debug)]
+struct Slowly {
+    verifier: Verifier,
+    longer: Duration,
+}
+
+impl ServerCertVerifier for Slowly {
+    fn verify_server_cert(
+        &self,
+        certificate: &CertificateDer<'_>,
+        others: &[CertificateDer<'_>],
+        server: &ServerName<'_>,
+        ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        thread::sleep(self.longer);
+        let verifier = &self.verifier;
+        verifier.verify_server_cert(certificate, others, server, ocsp, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        let verifier = &self.verifier;
+        verifier.verify_tls12_signature(message, certificate, signed)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        let verifier = &self.verifier;
+        verifier.verify_tls13_signature(message, certificate, signed)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.verifier.supported_verify_schemes()
     }
 }
 

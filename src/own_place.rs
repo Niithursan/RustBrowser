@@ -698,7 +698,7 @@ impl Refusal {
             ),
             Refusal::CertificateOther => (
                 "This site’s certificate is not valid",
-                "Windows does not accept it, so nobody can tell whether this is really the site.",
+                "Windows does not accept it, or could not check it in time, so nobody can tell whether this is really the site.",
                 BAD_CERTIFICATE,
                 &[TryAgain],
             ),

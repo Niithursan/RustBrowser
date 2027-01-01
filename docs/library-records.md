@@ -222,7 +222,7 @@ certificates that were withdrawn and those Windows no longer trusts.
 | Library | Version | For | `unsafe` blocks |
 | --- | --- | --- | ---: |
 | `rustls` | 0.23.49 | TLS | 0, forbidden |
-| `rustls-webpki` | 0.103.17 | Reads certificates; decides on them on Linux only | 0 |
+| `rustls-webpki` | 0.103.17 | Reads certificates; on both systems it checks that one lists the server's name, on Linux it decides on all else too | 0 |
 | `rustls-pki-types` | 1.16.0 | Types for certificates and names | 2 |
 | `untrusted` | 0.9.0 | Reads bytes without going past their end | 0 |
 | `subtle` | 2.6.1 | Compares secrets in constant time | 2 |

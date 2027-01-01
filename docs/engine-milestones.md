@@ -318,8 +318,7 @@ and 100 ms.
 - HTTP/2, proxies, Brotli, and a cache on disk.
 - A JPEG made for it can still take 3.6 seconds in one step, and thousands of pictures as large
   as the screen on top of each other over 5 seconds for each drawing.
-- Open issues: an inline SVG takes no room (#338); certificates and
-  answers could be read more strictly (#301); three more Windows restrictions (#302); a withdrawn
-  certificate of an issuer goes unnoticed, which the owner accepted (#304).
+- Open issues: an inline SVG takes no room (#338); three more Windows
+  restrictions (#302); a withdrawn certificate of an issuer goes unnoticed, which the owner accepted (#304).
 - Windows 10 and computers managed by a company are untested. Linux has no own engine in the
   browser.
