@@ -40,6 +40,10 @@ _Avoid_: Renderer, content process, worker, sandbox (for the program)
 For the own engine, one exact web address origin: `https`, the full host name and the port. `en.wikipedia.org` and `de.wikipedia.org` are two sites. On the reading list and the form list, "site" has its everyday meaning.
 _Avoid_: Domain, registrable domain, website (for this boundary)
 
+**Related hosts**:
+Hosts that belong to one owner's domain by the public suffix list, such as `login.example.com` and `www.example.com`. They may share cookies but are still separate **sites**, each with page processes of its own.
+_Avoid_: Same site, subdomains, registrable domain
+
 **Network process**:
 The separate, locked-down program that fetches real websites for the own engine. Each running browser profile has at most one, shared by all its own-engine tabs; it never shows or interprets a page.
 _Avoid_: Network service, socket process, downloader, proxy
