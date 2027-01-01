@@ -37,7 +37,7 @@ The separate, locked-down program in which the own engine runs. Each one serves 
 _Avoid_: Renderer, content process, worker, sandbox (for the program)
 
 **Site**:
-For the own engine, one exact web address origin: `https`, the full host name and the port. `en.wikipedia.org` and `de.wikipedia.org` are two sites. On the reading list, "site" has its everyday meaning.
+For the own engine, one exact web address origin: `https`, the full host name and the port. `en.wikipedia.org` and `de.wikipedia.org` are two sites. On the reading list and the form list, "site" has its everyday meaning.
 _Avoid_: Domain, registrable domain, website (for this boundary)
 
 **Network process**:
@@ -78,6 +78,14 @@ _Avoid_: Site list, supported sites, allow list
 
 **Reading task**:
 Something a person does on a reading-list site only by reading and following links. A site works when every one of its reading tasks succeeds.
+_Avoid_: Test case, scenario, user story
+
+**Form list**:
+The real sites on which forms, and on some of them signing in, must work in the own engine without scripts, each with its form tasks. It stands beside the reading list and does not replace it.
+_Avoid_: Sign-in list, login list, supported sites
+
+**Form task**:
+Something a person does on a form-list site by filling in and sending a form, such as searching, signing in or changing a setting. A site works when every one of its form tasks succeeds.
 _Avoid_: Test case, scenario, user story
 
 **Memory budget**:
