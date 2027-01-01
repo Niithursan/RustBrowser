@@ -486,7 +486,7 @@ pub enum Refusal {
     /// Today is not within the dates of its certificate.
     #[serde(rename = "refused_certificate_expired")]
     CertificateExpired,
-    /// Its certificate belongs to another server.
+    /// Its certificate does not list the server.
     #[serde(rename = "refused_certificate_wrong_name")]
     CertificateWrongName,
     /// Nobody this computer trusts has issued its certificate.

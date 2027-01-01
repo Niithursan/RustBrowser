@@ -1235,6 +1235,28 @@ fn connections_and_requests(internet: &Internet) -> (usize, usize) {
     )
 }
 
+/// Each answer is judged for itself, whatever its connection was used for before.
+#[test]
+fn a_connection_is_kept_until_an_answer_speaks_against_it() {
+    let served = AtomicUsize::new(0);
+    let internet = Internet::answering(&[SERVER], move |_| {
+        let head = match served.fetch_add(1, Ordering::SeqCst) {
+            0 => return page("x"),
+            1 => "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+            _ => {
+                "HTTP/1.1 204 No Content\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n"
+            }
+        };
+        Reply::Send(head.into())
+    });
+    let fetcher = internet.fetcher();
+    for connections in [1, 1, 1, 2] {
+        let answer = fetcher.fetch(&request(NAME), &Cancel::default());
+        whole(answer.unwrap().1);
+        assert_eq!(connections_and_requests(&internet).0, connections);
+    }
+}
+
 /// Waits until this many connections have ended.
 fn wait_for_ends(internet: &Internet, ends: usize) {
     let start = Instant::now();

@@ -1,7 +1,7 @@
 //! Fetches from real servers for the own engine (decision record 0009). It looks up
 //! names, connects, and speaks TLS and HTTP/1.1; `ureq` and `rustls` do most of
-//! that. It decides one thing itself, because only it can: it connects to no address
-//! outside the public internet. Windows' certificate check makes requests of its own; the
+//! that. It decides itself what only it can: it connects to no address outside the public
+//! internet, which certificates it believes, and which connections it uses again. Windows' certificate check makes requests of its own; the
 //! network program has it make them through [`certificate_file`], where the same holds.
 //!
 //! Everything else is decided by the browser's rules (`request-rules`), which write
