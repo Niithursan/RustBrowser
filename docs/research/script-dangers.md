@@ -45,7 +45,7 @@ map settled have consequences that should be written down. See "Settled decision
 | Threat | What browsers do | What our code already stops | What is left | Options |
 | --- | --- | --- | --- | --- |
 | **1. Bugs in the interpreter** and in the `unsafe` code of its libraries | Sandbox; V8 puts its own heap in a second sandbox; some processes may not make code | `unsafe` is forbidden in the engine (`engine/Cargo.toml:41`) and the page program (`page/Cargo.toml:37`); no code can be made while running (`page-bridge/src/windows.rs:138`); lockdown read back before the process runs (`:1320`, `:1097`) | Logic errors (wrong origin, wrong object), panics, endless recursion; `unsafe` inside libraries and the standard library, now reached with values a script chooses | No `unsafe` of our own; few libraries behind script values; public tests and long fuzzing; a panic ends the page, never goes on with half a state |
-| **2. Speculative execution and timing** inside one process | Separate processes for sites; no full fix in software | One exact site for each process (`page-bridge/src/session.rs`, decision record 0010); files of others are asked for without cookies (`request-rules/src/question.rs:55`), and kept back when their server says so (`:213`) | Everything in the process counts as readable by the site | Keep secrets out; ask Windows for two more protections against other processes |
+| **2. Speculative execution and timing** inside one process | Separate processes for sites; no full fix in software | One exact site for each process (`src/own_tab.rs:1520`, decision record 0010); files of others are asked for without cookies (`request-rules/src/question.rs:55`), and kept back when their server says so (`:213`) | Everything in the process counts as readable by the site | Keep secrets out; ask Windows for two more protections against other processes |
 | **3. Precise clocks and shared memory** | Coarse clocks; shared memory only for isolated pages | No scripts, so no clock | Any clock can be amplified | No shared memory, workers or WebAssembly; a coarse clock as a second line only |
 | **4. Cross-site requests and reading the answers** | Same-origin policy, CORS, response blocking outside the page process | Browser writes every header (`request-rules/src/question.rs:55`); only HTML, CSS and pictures pass (`:134`, `request-rules/src/first_bytes.rs:4`); reasons for a missing file are not told (`page-bridge/src/message.rs:293`) | CORS, preflights, scripts as a kind of file; the final address of a style sheet is told to the page process (`message.rs:288`) | Judge CORS in the request rules; never hand over an answer that the page may not read |
 | **5. Requests that change something** (forged forms) | `SameSite` cookies, `Origin` header | No cookies, no forms; a link needs a click the browser counted (`page-bridge/src/session.rs:531`, `:965`) | A move to another site is the one request across sites that carries that site's cookies | `SameSite` and `Origin` from what the browser knows; no silent moves to other sites |
@@ -254,7 +254,8 @@ process (`:965`). `<meta refresh>` is never followed without asking.
 - The browser knows which site caused a move. It applies `SameSite` from that and writes `Origin`.
   Nothing the page process says about it may count.
 - Cookies that say nothing count as `Lax`, without the two lenient minutes: recommended. Those
-  exist for signing in through other companies, which we do not promise.
+  exist for the last step of some logins that go through another site ([RFC 10025][rfc10025],
+  8.8.6), which we do not promise.
 - **A move to another site that no click caused asks the person,** with the notice we already have
   for pages that forward: recommended. Moves within a site pass, with a rate. A form that a script
   sends to another site is such a move.
@@ -277,9 +278,10 @@ Rebinding also fails for a second reason: everything goes over `https` on port 4
 home has no certificate for the attacker's name.
 
 **What is left** is known and accepted (`SECURITY.md`, "Risks we accept"): the router's public IPv4
-address and other parts of a divided network. Today a page can try each once as a picture. Scripts
-can go through many, repeat them, and take the time. They still need a valid certificate for an
-answer, but the time until a failure can tell whether something is there.
+address and other parts of a divided network. Today a page can only name such an address, in a
+picture for example, and hardly hears what came of it. Scripts can go through many, repeat them and
+take the time. They still need a valid certificate for an answer, but the time until a failure can
+tell whether something is there.
 
 **Options.** (a) The same function judges every new kind of request, and no second way to connect is
 added: recommended. (b) Scripts hear one failure for all reasons. (c) A limit on how many servers
@@ -327,8 +329,8 @@ page process can neither read nor set another site's ([Chromium][cr-compromised]
   A test should search the process's memory for an `HttpOnly` cookie and not find it.
 - **A rule on the map has a hole by design.** "Only the site in the address field sets cookies"
   holds for answers from the network. A script of another company runs as the page and sets cookies
-  as the page. WebKit deletes cookies and storage written by scripts after 7 days without a visit for
-  this reason ([WebKit][webkit-tp]). Recommended for #366 and #382.
+  as the page. For this reason WebKit deletes cookies and storage written by scripts after 7 days in
+  which the person did nothing on that site ([WebKit][webkit-tp]). Recommended for #366 and #382.
 - **Shared cookies need a list we do not have.** A cookie may be meant for a whole domain. Without
   the Public Suffix List a browser cannot tell `example.com` from `co.uk`, and cookies could leak
   between strangers ([RFC 10025][rfc10025], 8.9). Decision record 0010 chose to live without the
@@ -356,9 +358,9 @@ map has exactly this: only when the person chooses one, only on its exact site.
   took its process over.
 - Filling a stand-in and putting the real password into the request when it is sent would keep it
   out of the process. This was proposed and built for Firefox ([Stock and Johns][stock]). It works
-  only for plain forms, and a page that reads the field to check or to send it breaks. It is worth
-  trying for milestone 3, where no scripts run and it costs nothing: then the password never enters
-  the page process.
+  only for plain forms: it fails where a script reads the field or sends the login itself, which the
+  authors met on some of the 4,000 sites they looked at. It is worth trying for milestone 3, where
+  no scripts run: then the password never enters the page process.
 - What the person types cannot be protected in this way.
 
 ## 10. Fingerprinting and tracking
@@ -398,7 +400,7 @@ Chromium notes that its page process can still claim a press that never happened
 | `alert` and the like hold the tab and pose as the browser | Drawn by the browser over the page area only, with the site's name, only for the tab in front; text cut; a way to silence them from the second one on; the standard allows leaving them out ([HTML][html-dialogs]). The time limit for scripts does not run meanwhile |
 | Windows and tabs without end | One new tab for one press, used up by it, never with a link back to the opener. Without a press, nothing opens |
 | Moves to other sites | See section 5 |
-| Filling the Back list | `pushState` only within the site, checked by the browser, which keeps the address field ([HTML][html-rewrite]). Entries made without a press are skipped by Back, as in Chromium ([Chromium][cr-history]). The list already holds 50 at most; a rate is needed (Firefox: 200 in 10 seconds, [settings][ff-prefs]) |
+| Filling the Back list | `pushState` only within the site, checked by the browser, which keeps the address field ([HTML][html-rewrite]). Entries made without a press are skipped by Back, as in Chromium ([Chromium][cr-history]). The list already holds 50 at most (`src/own_place.rs:752`); a rate is needed (Firefox: 200 in 10 seconds, [settings][ff-prefs]) |
 | Keeping the person on the page (`beforeunload`) | Left out: recommended. Closing a tab never waits for a page |
 | Taking the keyboard | Focus moves only inside the page, and only while the page area has it. Never from the address field, find bar or a prompt |
 | Clipboard | No reading, no writing by scripts at first. A `copy` event may be told to the page but not change what is copied; today the browser takes one answer to the person's own copy, within 2 seconds (`page-bridge/src/session.rs:28`) |
@@ -419,12 +421,14 @@ long chains of them once a minute ([Chrome][throttle]).
 | Page before | Kept beside the next page, often in the same process | Its scripts must not run until it comes back |
 | Memory | 1 GiB, checked every 10 ms and by Windows (`page-bridge/src/windows/memory.rs:57`); the engine estimates 850 MiB itself (`engine/src/flow.rs:130`) | The script heap counts in that estimate, so that a script gets an error before the whole page ends. Strings and arrays check their size before they take it |
 | Network | 1,000 requests, 900 pictures and 64 MiB a page load; 8 at once (`request-rules/src/loader.rs:14`, `:23`, `:27`) | A page that stays open for hours reaches any total. Limits for a span of time, and at once for what scripts may upload. Otherwise a visitor's computer can be used to flood another server |
-| Disk | Nothing is written for a page except history and session; titles alone save at most every 5 seconds (`src/title_pace.rs:26`), other changes at once | Addresses changed by scripts need the same pacing; storage needs a size and a rate |
+| Disk | Little is written for a page beyond history and session; titles alone save at most every 5 seconds (`src/title_pace.rs:26`), other changes at once | Addresses changed by scripts need the same pacing; storage needs a size and a rate |
 | Messages to the browser | At most 256 wait, 64 in one look (`page-bridge/src/conversation.rs:41`, `:43`) | Enough, if each new message is as cheap to handle as today's |
 | Regular expressions | None | Can take exponential time by design; they count toward the same limit |
 
-Safety first: none of this can be worked around by a page process that was taken over, except for
-processor time. Windows can limit the processor time of a job. That is an option to measure.
+The browser has to enforce the limits on network, disk and messages, because a page process that was
+taken over ignores its own. Memory is enforced from outside already. Processor time is not: such a
+process could use its cores for as long as its tab is open. Windows can limit the processor time of
+a job, which is an option to measure.
 
 ## 13. Pages cleaned by another program
 
@@ -440,7 +444,8 @@ not matter. Two places to look at:
   unusual encoding ([Sonar][sonar]). We guess only between UTF-8 and windows-1252
   (`engine/src/encoding.rs:102`), which avoids that case.
 
-The public tests for reading parts of a page (fragments) have been left out so far. `innerHTML`
+The 206 public tests for reading parts of a page (fragments) have been left out so far
+(`engine/tests/wpt-tree/README.md`). `innerHTML`
 needs them, and they should pass before the gate.
 
 ## Settled decisions
