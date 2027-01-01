@@ -151,9 +151,10 @@ fn rules_attributes_and_lines_that_do_not_fit_in_memory_say_so() {
     let mut page = load(&(start.clone() + "<pre>" + &"a\n".repeat(500_000)));
     draw(&mut page);
     assert_eq!(page.next_event(), None);
-    // A rule of very many selectors is left out whole, and the page has all else.
+    // A rule of very many selectors is left out whole, which the page says, and it has all
+    // else.
     let mut page = load(&style("b,".repeat(100_000) + "p { background: red }"));
-    assert_eq!(page.next_event(), None);
+    assert_eq!(page.next_event(), too_large);
     assert_eq!(pixel(&draw(&mut page).1, 20, 20), BLUE);
     let listed = page
         .ignored()
