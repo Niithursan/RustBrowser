@@ -338,16 +338,14 @@ fn style_sheets_past_32_mib_with_the_page_are_missing() {
     });
 }
 
-/// Reading one takes as long every time, so every use counts.
+/// It is read once, so only that counts.
 #[test]
-fn a_style_sheet_used_again_and_again_counts_every_time() {
+fn a_style_sheet_used_again_and_again_counts_once() {
     let sheet = [(pack(&sheet_of(4 * MIB, "large")), true)];
     let links = |count| "<link rel=stylesheet href=0>".repeat(count);
-    let (read, missing) = with_files(links(7).as_bytes(), &sheet, false);
-    assert_eq!((read.len(), missing.len()), (1, 0));
     let started = std::time::Instant::now();
-    let (_, missing) = with_files(links(3000).as_bytes(), &sheet, false);
-    assert_eq!(missing, ["0"]);
+    let (read, missing) = with_files(links(3000).as_bytes(), &sheet, false);
+    assert_eq!((read.len(), missing.len()), (1, 0));
     assert!(started.elapsed() < Duration::from_secs(30));
 }
 

@@ -39,7 +39,7 @@ use columns::ColumnStyle;
 pub use grid::GridStyle;
 use matching::{Context, Positions, Siblings};
 use media::Sides;
-use sheets::{Block, RuleSet, Written};
+use sheets::{Block, InArea, RuleSet, Written};
 use sources::SourceMedia;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
@@ -886,8 +886,8 @@ pub struct Styles {
 #[derive(Clone, Debug)]
 struct MadeFor {
     viewport: Viewport,
-    /// Which of the media that the page's rules name hold in it.
-    media: Vec<bool>,
+    /// Which of the page's rules count in it.
+    counting: InArea,
     /// The sides that units in what counted for any element go by.
     sides: Sides,
     /// What the sources of pictures go by.
@@ -898,7 +898,7 @@ impl Default for MadeFor {
     fn default() -> MadeFor {
         MadeFor {
             viewport: Viewport::ASSUMED,
-            media: Vec::new(),
+            counting: InArea::default(),
             sides: Sides::default(),
             sources: SourceMedia::default(),
         }
@@ -909,7 +909,7 @@ impl MadeFor {
     fn new(rules: &RuleSet, viewport: Viewport) -> MadeFor {
         MadeFor {
             viewport,
-            media: rules.media_in(viewport),
+            counting: rules.in_area(viewport),
             sides: Sides::default(),
             sources: SourceMedia::default(),
         }
@@ -920,7 +920,7 @@ impl MadeFor {
         viewport == self.viewport
             || (self.sides.same_in(self.viewport, viewport)
                 && self.sources.same_in(viewport)
-                && rules.media_in(viewport) == self.media)
+                && self.counting.is_same_with(&rules.media_in(viewport)))
     }
 }
 
@@ -972,7 +972,7 @@ impl Styles {
     /// Whether another page area can make them different.
     pub fn go_by_area(&self) -> bool {
         self.made_for.sides != Sides::default()
-            || !self.made_for.media.is_empty()
+            || self.made_for.counting.goes_by_area()
             || self.made_for.sources.go_by_area()
     }
 
@@ -1717,9 +1717,9 @@ impl Computing {
                     let source = sources::chosen(document, id, area, media, ignored);
                     styles.sources.extend(source.map(|source| (id, source)));
                 }
-                let media = &styles.made_for.media;
+                let in_area = &styles.made_for.counting;
                 let mut cascade =
-                    Cascade::new(&mut context, ancestors, (page_rules, media), (id, &hints));
+                    Cascade::new(&mut context, ancestors, (page_rules, in_area), (id, &hints));
                 // The words in a header cell are in the middle unless something around
                 // it says where text goes.
                 if element.name == "th" && parent.text_align == TextAlign::Start {
@@ -2037,7 +2037,7 @@ struct Cascade<'a> {
 struct Found<'a> {
     tier: Tier,
     specificity: u32,
-    order: u32,
+    order: (u32, u32),
     pseudo: Option<PseudoElement>,
     declarations: &'a Written,
 }
@@ -2046,25 +2046,32 @@ impl<'a> Cascade<'a> {
     fn new(
         context: &mut Context,
         ancestors: &Ancestors,
-        (page_rules, media): (&'a RuleSet, &[bool]),
+        (page_rules, in_area): (&'a RuleSet, &InArea),
         (id, hints): (NodeId, &[u64]),
     ) -> Cascade<'a> {
         let mut found = Vec::new();
         let mut sides = Sides::default();
         let quirks = context.quirks.then(quirks_rules);
         let default = [Some(default_rules()), quirks].into_iter().flatten();
-        let default = default.map(|rules| (rules, Tier::DefaultNormal, Tier::DefaultImportant));
-        let page = (page_rules, Tier::PageNormal, Tier::PageImportant);
-        for (rules, normal, important) in default.chain([page]) {
+        let default =
+            default.map(|rules| (rules, None, Tier::DefaultNormal, Tier::DefaultImportant));
+        let page = (
+            page_rules,
+            Some(in_area),
+            Tier::PageNormal,
+            Tier::PageImportant,
+        );
+        for (rules, in_area, normal, important) in default.chain([page]) {
             for index in rules.candidates(hints) {
                 let Some(rule) = rules.rules.get(index as usize) else {
                     continue;
                 };
-                // Only the page's own rules ask for media.
-                let holds = |at: u32| media.get(at as usize) == Some(&true);
-                if !rule.media.is_none_or(holds)
-                    || !ancestors.may_have(&rule.ancestor_hints)
-                    || !context.matches(&rule.selector, id)
+                // The browser's own rules always count, as they are written.
+                let order = in_area.map_or(Some((0, index)), |area| area.order_of(rule, index));
+                let Some(order) = order else {
+                    continue;
+                };
+                if !ancestors.may_have(&rule.ancestor_hints) || !context.matches(&rule.selector, id)
                 {
                     continue;
                 }
@@ -2078,7 +2085,7 @@ impl<'a> Cascade<'a> {
                     found.push(Found {
                         tier,
                         specificity: rule.selector.specificity,
-                        order: rule.order,
+                        order,
                         pseudo,
                         declarations,
                     });

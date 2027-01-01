@@ -5,10 +5,13 @@
 //!
 //! Style sheets are handed in by whoever loads the page; the engine fetches
 //! nothing. Pictures they name are only numbered here ([`Images::written`]).
-//! `@import` is followed without recursion. Rules that hold only for some sizes of the
-//! page area are kept with what they ask for ([`RuleSet::media`]), so that another size
-//! needs no style sheet read again, and which style sheets a page asks for never goes by
-//! the size.
+//! `@import` is followed without recursion. A file is read once (or once for each encoding
+//! that its uses give it), however often the page uses it: only the last of its uses that
+//! count in a page area says where its rules stand among the others there
+//! ([`RuleSet::in_area`]), as the same rules further back change nothing. Rules that hold
+//! only for some sizes of the page area are kept with what they ask for
+//! ([`RuleSet::media`]), so that another size needs no style sheet read again, and which
+//! style sheets a page asks for never goes by the size.
 
 use super::Ignored;
 use super::media::{MediaList, Sides};
@@ -84,8 +87,6 @@ pub struct Arrived {
 
 #[derive(Clone, Debug)]
 struct SheetFile {
-    /// Imports between it and the page, where it was named first.
-    depth: usize,
     /// The page turned out to use it.
     is_used: bool,
     /// One named in `<head>` or imported by one, so it holds the first show. What is named
@@ -126,7 +127,7 @@ struct Here {
     sent: Sent,
 }
 
-/// Its text for one use.
+/// Its text in the encoding that one use of it leads to.
 struct Text {
     text: String,
     base: Base,
@@ -134,9 +135,9 @@ struct Text {
 }
 
 impl Here {
-    /// Makes it ready for one more use, which takes its size from what is `left` for the
+    /// Makes it ready to be read, which takes its size from what is `left` for the
     /// page. It cannot be used if it is damaged or over a limit; once the page's limit is
-    /// reached, nothing fits any more. Every use counts, as each reads all of it again.
+    /// reached, nothing fits any more. It is read once, or once for each encoding.
     fn prepare(&mut self, left: &mut usize) -> Result<(), Why> {
         if !std::mem::replace(&mut self.is_unpacked, true) && self.sent.gzip {
             let bytes = gzip::whole(&self.bytes, LARGEST).map_err(Why::Problem)?;
@@ -184,9 +185,8 @@ impl Here {
 }
 
 impl SheetFile {
-    fn wanted(depth: usize, top: bool) -> SheetFile {
+    fn wanted(top: bool) -> SheetFile {
         SheetFile {
-            depth,
             is_used: false,
             top,
             used_at_top: false,
@@ -225,12 +225,12 @@ impl Sheets {
 
     /// Names a style sheet that the page probably uses, so that it is there by then.
     /// Which these are can depend on what arrives first, so they decide nothing.
-    fn want_early(&mut self, address: String, depth: usize, top: bool) {
+    fn want_early(&mut self, address: String, top: bool) {
         let has_room = self.room_for_early() > 0;
         match self.files.entry(address) {
             Entry::Vacant(place) if has_room => {
                 self.wanted.push(place.key().clone());
-                place.insert(SheetFile::wanted(depth, top));
+                place.insert(SheetFile::wanted(top));
             }
             Entry::Occupied(mut place) if top => {
                 place.get_mut().top = true;
@@ -240,9 +240,9 @@ impl Sheets {
     }
 
     /// Names a style sheet that the page uses, and gives what there is of it. Past
-    /// [`MOST_USED`] it is missing, even if it was asked for early. Asked once for each
-    /// use, and again when it is here. `top` is whether the use is in the page's `<head>`.
-    fn using(&mut self, address: &str, depth: usize, top: bool) -> &Contents {
+    /// [`MOST_USED`] it is missing, even if it was asked for early. Asked until it was
+    /// read, once for each encoding. `top` is whether the use is in the page's `<head>`.
+    fn using(&mut self, address: &str, top: bool) -> &Contents {
         let may = self.used.len() < MOST_USED;
         let file = match self.files.entry(address.to_owned()) {
             Entry::Occupied(file) => file.into_mut(),
@@ -250,7 +250,7 @@ impl Sheets {
                 if may {
                     self.wanted.push(address.to_owned());
                 }
-                place.insert(SheetFile::wanted(depth, false))
+                place.insert(SheetFile::wanted(false))
             }
         };
         file.used_at_top |= top;
@@ -332,24 +332,20 @@ impl Sheets {
             sent: file.sent,
         };
         let (start, base) = (here.start(self.page_encoding), here.base.clone());
-        let depth = sheet.depth;
         let top = sheet.top;
         sheet.contents = Contents::Here(here);
-        self.want_imports(&start, &base, depth, top);
+        self.want_imports(&start, &base, top);
     }
 
     /// Names what a style sheet imports, before it is read. Reading it decides what
     /// counts, and names what this left out.
-    fn want_imports(&mut self, text: &str, base: &Base, depth: usize, top: bool) {
-        if depth >= MAX_IMPORT_DEPTH {
-            return;
-        }
+    fn want_imports(&mut self, text: &str, base: &Base, top: bool) {
         for prelude in parser::Sheet::imports(text, self.room_for_early()) {
             if let Some(import) = Import::read(&prelude, &mut Ignored::default())
                 && import.counts()
                 && let Some(address) = base.file(&import.href)
             {
-                self.want_early(address, depth + 1, top);
+                self.want_early(address, top);
             }
         }
     }
@@ -360,7 +356,7 @@ impl Sheets {
         for (id, _) in document.in_order() {
             match source(document, id, &mut Ignored::default()) {
                 Some((Source::Text(text), _)) => {
-                    self.want_imports(&text, base, 0, document.nodes.is_within(id, "head"));
+                    self.want_imports(&text, base, document.nodes.is_within(id, "head"));
                 }
                 Some((Source::File { href, .. }, _)) => {
                     self.want_link(href, base, document.nodes.is_within(id, "head"));
@@ -380,7 +376,7 @@ impl Sheets {
 
     fn want_link(&mut self, href: &str, base: &Base, top: bool) {
         if let Some(address) = base.file(href) {
-            self.want_early(address, 0, top);
+            self.want_early(address, top);
         }
     }
 }
@@ -388,15 +384,11 @@ impl Sheets {
 /// The largest style sheet, unpacked, in bytes. Larger ones are missing.
 const LARGEST: usize = 4 << 20;
 /// What a page and the style sheets it uses may have together, unpacked, with each as
-/// often as it is used. The first that goes over it is missing, and all after it.
+/// often as it is read. The first that goes over it is missing, and all after it.
 const MOST_UNPACKED: usize = 32 << 20;
 /// How much of a style sheet is looked at for what it imports before it is read, in
 /// bytes.
 const LOOKED_AHEAD: usize = 64 * 1024;
-/// Imports nest at most this deep; deeper ones are ignored.
-const MAX_IMPORT_DEPTH: usize = 16;
-/// An element reads at most this many style sheets, imports included.
-const MAX_SHEETS: usize = 256;
 /// A page has at most this many different style sheets, the first ones it uses.
 const MOST_USED: usize = 1024;
 /// A page asks for at most this many before it is known whether it uses them.
@@ -445,8 +437,8 @@ pub struct Rule {
     pub block: u32,
     /// Its place in [`RuleSet::media`], if it does not always count.
     pub media: Option<u32>,
-    /// The rule's place in the order of all rules of its origin.
-    pub order: u32,
+    /// The style sheet it is in, by its place in [`RuleSet::sheets`].
+    pub sheet: u32,
     /// IDs, classes and types some ancestor must have for the rule to match
     /// (see [`hint`]); a rule whose hints are not all among an element's
     /// ancestors is not tried.
@@ -515,8 +507,11 @@ fn ancestor_hints(selector: &Selector) -> Vec<u64> {
 pub struct RuleSet {
     pub rules: Vec<Rule>,
     pub blocks: Vec<Block>,
-    /// What rules ask of the page area.
+    /// What rules and uses of style sheets ask of the page area.
     media: Vec<Media>,
+    /// Where the page uses style sheets itself, in its order.
+    uses: Vec<Use>,
+    sheets: Vec<ReadSheet>,
     // Rules by their subject's ID, class or type, in ASCII lower case; the
     // rest try every element.
     /// By the hint of the most selective thing that their subject needs.
@@ -550,6 +545,55 @@ fn selector_memory(selector: &Selector) -> usize {
     SELECTOR_MEMORY + compounds.sum::<usize>()
 }
 
+/// A style sheet that was read.
+#[derive(Debug, Default)]
+struct ReadSheet {
+    /// The number of its file ([`Collector::files`]), if it is one.
+    file: Option<u32>,
+    /// What it imports, in its order. That stands before its own rules.
+    imports: Vec<Use>,
+}
+
+/// One use of a style sheet, by its place in [`RuleSet::sheets`].
+#[derive(Clone, Copy, Debug)]
+struct Use {
+    sheet: u32,
+    /// What the use asks of the page area, by its place in [`RuleSet::media`].
+    media: Option<u32>,
+}
+
+/// Which rules count in a page area, and in which order.
+#[derive(Clone, Debug, Default)]
+pub struct InArea {
+    /// Which of the media that the rules and uses name hold.
+    media: Vec<bool>,
+    /// Where the rules of each style sheet stand among those of the others, from 1. 0 for
+    /// one whose rules do not count.
+    ranks: Vec<u32>,
+}
+
+impl InArea {
+    fn holds(&self, media: Option<u32>) -> bool {
+        media.is_none_or(|at| self.media.get(at as usize) == Some(&true))
+    }
+
+    /// Where the rule at `index` stands, or `None` if it does not count.
+    pub fn order_of(&self, rule: &Rule, index: u32) -> Option<(u32, u32)> {
+        let rank = self.ranks.get(rule.sheet as usize).copied()?;
+        (rank > 0 && self.holds(rule.media)).then_some((rank, index))
+    }
+
+    /// Whether it depends on the page area at all.
+    pub fn goes_by_area(&self) -> bool {
+        !self.media.is_empty()
+    }
+
+    /// Whether the same rules count in another page area, given what holds there.
+    pub fn is_same_with(&self, media: &[bool]) -> bool {
+        self.media == media
+    }
+}
+
 /// What an `@media` rule, or a style sheet with a `media`, asks for.
 #[derive(Debug)]
 struct Media {
@@ -569,7 +613,7 @@ impl RuleSet {
         self.is_full
     }
 
-    /// Which of the media that rules name hold in a page area.
+    /// Which of the media that rules and uses name hold in a page area.
     pub fn media_in(&self, viewport: Viewport) -> Vec<bool> {
         let mut holds = Vec::with_capacity(self.media.len());
         for media in &self.media {
@@ -579,12 +623,89 @@ impl RuleSet {
         holds
     }
 
+    /// Which rules count in a page area. Of the uses of a style sheet that count there only
+    /// the last matters, so this goes backwards and takes each once, with what it imports
+    /// before it. A file does not count again inside itself.
+    pub fn in_area(&self, viewport: Viewport) -> InArea {
+        enum Step {
+            Use(Use),
+            /// Everything inside this file was looked at.
+            Leave(usize),
+        }
+        let mut area = InArea {
+            media: self.media_in(viewport),
+            ranks: vec![0; self.sheets.len()],
+        };
+        let mut rank = u32::try_from(self.sheets.len()).unwrap_or(u32::MAX);
+        // By the numbers of files, of which there are no more than style sheets.
+        let mut is_inside = vec![false; self.sheets.len()];
+        let mut to_do: Vec<Step> = self.uses.iter().copied().map(Step::Use).collect();
+        while let Some(step) = to_do.pop() {
+            let used = match step {
+                Step::Use(used) => used,
+                Step::Leave(file) => {
+                    is_inside[file] = false;
+                    continue;
+                }
+            };
+            let at = used.sheet as usize;
+            let file = self.sheets[at].file.map(|file| file as usize);
+            if area.ranks[at] > 0
+                || !area.holds(used.media)
+                || file.is_some_and(|file| is_inside[file])
+            {
+                continue;
+            }
+            area.ranks[at] = rank;
+            rank -= 1;
+            if let Some(file) = file {
+                is_inside[file] = true;
+                to_do.push(Step::Leave(file));
+            }
+            to_do.extend(self.sheets[at].imports.iter().copied().map(Step::Use));
+        }
+        area
+    }
+
+    /// Adds a style sheet without rules yet, from the file with this number if it is one.
+    fn add_sheet(&mut self, file: Option<u32>) -> u32 {
+        // Far fewer than that fit into a page.
+        let sheet = u32::try_from(self.sheets.len()).unwrap_or(u32::MAX);
+        self.memory += size_of::<ReadSheet>();
+        self.sheets.push(ReadSheet {
+            file,
+            imports: Vec::new(),
+        });
+        sheet
+    }
+
+    /// The page, or the style sheet `by`, uses a style sheet for these media.
+    fn add_use(&mut self, by: Option<u32>, sheet: u32, media: MediaList) {
+        if self.memory >= MOST_RULES {
+            self.is_full = true;
+            return;
+        }
+        let Ok(media) = self.add_media(media, None) else {
+            return;
+        };
+        let uses = match by {
+            Some(by) => &mut self.sheets[by as usize].imports,
+            None => &mut self.uses,
+        };
+        uses.push(Use { sheet, media });
+        self.memory += size_of::<Use>();
+    }
+
     /// Adds media inside others. Gives where that is, `None` if it always holds, or an
     /// error if it never does.
     fn add_media(&mut self, list: MediaList, inside: Option<u32>) -> Result<Option<u32>, Never> {
         match list {
             MediaList::Always => Ok(inside),
             MediaList::Never => Err(Never),
+            MediaList::GoesByArea(_) if self.memory >= MOST_RULES => {
+                self.is_full = true;
+                Err(Never)
+            }
             MediaList::GoesByArea(_) => {
                 let at = u32::try_from(self.media.len()).map_err(|_| Never)?;
                 self.memory += size_of::<Media>() + list.memory();
@@ -623,6 +744,7 @@ impl RuleSet {
         let selectors = match selector::parse_list(prelude) {
             Ok(list) => list,
             Err(Unsupported::Feature(feature)) => {
+                self.is_full |= feature == selector::TOO_MANY;
                 ignored.note(format!("selector {feature}"));
                 return;
             }
@@ -667,7 +789,7 @@ impl RuleSet {
                 selector,
                 block: block_index,
                 media: reading.media,
-                order: index,
+                sheet: reading.sheet,
                 ancestor_hints,
             });
         }
@@ -765,7 +887,13 @@ fn own_rules(sheet: &str) -> RuleSet {
     let mut ignored = Ignored::default();
     let mut collector = Collector::default();
     let sheet = parser::Sheet::new(sheet);
-    collector.open(sheet, Base::default(), None, None, None);
+    collector.open(
+        (None, MediaList::Always),
+        sheet,
+        Base::default(),
+        None,
+        None,
+    );
     let read = collector.read_sheet(
         &mut Sheets::default(),
         &mut Images::default(),
@@ -839,23 +967,21 @@ fn media_of(element: &Element, ignored: &mut Ignored) -> MediaList {
 /// A sheet being read: its rules, how far, and what it may still contain.
 #[derive(Debug)]
 struct Reading {
+    /// Its place in [`RuleSet::sheets`].
+    sheet: u32,
     items: Items,
     /// What addresses in it are resolved against.
     base: Base,
     /// Its encoding, which counts for what it imports.
     encoding: Option<&'static Encoding>,
-    /// Imports between this sheet and the page.
-    depth: usize,
     /// `@media` and `@supports` rules around these items.
     condition_depth: usize,
-    /// What they and the style sheet ask of the page area, by its place in the rules.
+    /// What they ask of the page area, by its place in the rules.
     media: Option<u32>,
     /// `@import` is allowed only before other rules.
     imports_allowed: bool,
-    /// The address of the file that this is all of, to find import cycles.
-    file: Option<String>,
     /// The import that comes next, once it is there, with the media it is for.
-    import: Option<(String, Option<u32>)>,
+    import: Option<(String, MediaList)>,
 }
 
 #[derive(Debug)]
@@ -864,6 +990,9 @@ enum Items {
     /// Of an `@media` or `@supports` rule.
     Block(parser::Rules),
 }
+
+/// A file's address, and the encoding that what uses it gives it.
+type FileRead = (String, Option<&'static Encoding>);
 
 /// Collects the page's own rules, from its `<style>` and `<link rel=stylesheet>`
 /// elements in document order.
@@ -875,8 +1004,11 @@ pub struct Collector {
     at: usize,
     /// The sheet being read, with the ones that import it before it.
     stack: Vec<Reading>,
-    /// How many were read for the element being read.
-    sheets_read: usize,
+    /// The files that were read or are being read, each with the encoding that counts if
+    /// nothing else says one, by their place in [`RuleSet::sheets`].
+    read: HashMap<FileRead, u32>,
+    /// The numbers of the files, by their addresses.
+    files: HashMap<String, u32>,
     /// Whether that element is in the page's `<head>`.
     at_top: bool,
     /// One there names a style sheet at an address that is never asked for.
@@ -928,28 +1060,29 @@ impl Collector {
             match source {
                 Some((Source::Text(text), media)) => {
                     self.at_top = document.nodes.is_within(id, "head");
-                    if let Ok(media) = self.rules.add_media(media, None) {
-                        let sheet = parser::Sheet::new(&text);
-                        self.open(sheet, base.clone(), sheets.page_encoding, None, media);
-                    }
+                    let sheet = parser::Sheet::new(&text);
+                    let encoding = sheets.page_encoding;
+                    self.open((None, media), sheet, base.clone(), encoding, None);
                 }
                 Some((Source::File { href, encoding }, media)) => {
                     let fallback = encoding.or(sheets.page_encoding);
                     self.at_top = document.nodes.is_within(id, "head");
                     let address = base.file(href);
                     sheets.refused_at_top |= self.at_top && is_refused(address.as_ref(), href);
-                    if let Some(address) = address {
+                    let file = address.map(|address| (address, fallback));
+                    let known = file.as_ref().and_then(|file| self.read.get(file).copied());
+                    if let Some(sheet) = known {
+                        self.rules.add_use(None, sheet, media);
+                    } else if let Some(file) = file {
                         let skips = sheets.is_draft;
-                        match sheets.using(&address, 0, self.at_top) {
+                        match sheets.using(&file.0, self.at_top) {
                             Contents::Wanted if skips => {}
                             Contents::Wanted => return Progress::Waiting,
                             Contents::Here(here) => {
                                 let text = here.read(fallback, ignored);
-                                let Text { base, encoding, .. } = text;
-                                if let Ok(media) = self.rules.add_media(media, None) {
-                                    let sheet = parser::Sheet::new(&text.text);
-                                    self.open(sheet, base, encoding, Some(address), media);
-                                }
+                                let sheet = parser::Sheet::new(&text.text);
+                                let encoding = text.encoding;
+                                self.open((None, media), sheet, text.base, encoding, Some(file));
                             }
                             Contents::Missing(_) => {}
                         }
@@ -961,26 +1094,32 @@ impl Collector {
         }
     }
 
-    /// Starts an element's sheet. `file` is its address, if it is a file, and `media` what
-    /// the element asks for.
+    /// Starts reading a sheet at its first use: by the page, or by another sheet at this
+    /// place, and for these media. `file` is what it was read from, if it is a file.
     fn open(
         &mut self,
-        sheet: parser::Sheet,
+        (by, media): (Option<u32>, MediaList),
+        items: parser::Sheet,
         base: Base,
         encoding: Option<&'static Encoding>,
-        file: Option<String>,
-        media: Option<u32>,
+        file: Option<FileRead>,
     ) {
-        self.sheets_read = 1;
+        let number = file.as_ref().map(|(address, _)| {
+            let next = u32::try_from(self.files.len()).unwrap_or(u32::MAX);
+            self.rules.memory += 2 * address.len();
+            *self.files.entry(address.clone()).or_insert(next)
+        });
+        let sheet = self.rules.add_sheet(number);
+        self.rules.add_use(by, sheet, media);
+        self.read.extend(file.map(|file| (file, sheet)));
         self.stack.push(Reading {
-            items: Items::Sheet(Box::new(sheet)),
+            sheet,
+            items: Items::Sheet(Box::new(items)),
             base,
             encoding,
-            depth: 0,
             condition_depth: 0,
-            media,
+            media: None,
             imports_allowed: true,
-            file,
             import: None,
         });
     }
@@ -999,9 +1138,8 @@ impl Collector {
                 return Progress::More;
             }
             if let Some((target, media)) = reading.import.take() {
-                let depth = reading.depth + 1;
                 let skips = sheets.is_draft;
-                match sheets.using(&target, depth, self.at_top) {
+                match sheets.using(&target, self.at_top) {
                     Contents::Wanted if skips => {}
                     Contents::Wanted => {
                         reading.import = Some((target, media));
@@ -1009,18 +1147,10 @@ impl Collector {
                     }
                     Contents::Here(here) => {
                         let text = here.read(reading.encoding, ignored);
-                        self.sheets_read += 1;
-                        self.stack.push(Reading {
-                            items: Items::Sheet(Box::new(parser::Sheet::new(&text.text))),
-                            base: text.base,
-                            encoding: text.encoding,
-                            depth,
-                            condition_depth: 0,
-                            media,
-                            imports_allowed: true,
-                            file: Some(target),
-                            import: None,
-                        });
+                        let sheet = parser::Sheet::new(&text.text);
+                        let file = Some((target, reading.encoding));
+                        let used = (Some(reading.sheet), media);
+                        self.open(used, sheet, text.base, text.encoding, file);
                     }
                     Contents::Missing(_) => {}
                 }
@@ -1074,16 +1204,13 @@ impl Collector {
                     let Some(target) = target else {
                         return;
                     };
-                    if reading.depth + 1 > MAX_IMPORT_DEPTH || self.sheets_read >= MAX_SHEETS {
-                        ignored.note("style sheets imported too deep or too often".to_owned());
-                        return;
-                    }
-                    let is_open = |r: &Reading| r.file.as_ref() == Some(&target);
-                    if !self.stack.iter().any(is_open)
-                        && let Some(reading) = self.stack.last_mut()
-                        && let Ok(media) = self.rules.add_media(import.media, reading.media)
-                    {
-                        reading.import = Some((target, media));
+                    let file = (target, reading.encoding);
+                    match self.read.get(&file) {
+                        Some(&sheet) => {
+                            let by = Some(reading.sheet);
+                            self.rules.add_use(by, sheet, import.media);
+                        }
+                        None => reading.import = Some((file.0, import.media)),
                     }
                 }
                 ("import", None) => ignored.note("@import after other rules".to_owned()),
@@ -1105,14 +1232,13 @@ impl Collector {
                     };
                     if let Ok(media) = self.rules.add_media(list, reading.media) {
                         let inside = Reading {
+                            sheet: reading.sheet,
                             items: Items::Block(parser::Rules::new(block)),
                             base: reading.base.clone(),
                             encoding: reading.encoding,
-                            depth: reading.depth,
                             condition_depth,
                             media,
                             imports_allowed: false,
-                            file: None,
                             import: None,
                         };
                         self.stack.push(inside);
@@ -1258,9 +1384,145 @@ mod tests {
                 other => panic!("{other:?}"),
             })
             .collect();
-        // b's import of a is a cycle and is skipped.
+        // In the order in which they are read, which is also the one in which they count here:
+        // inside a, b's import of a does not.
         assert_eq!(classes, ["b", "a", "c", "s", "z"]);
         assert!(ignored.is_empty(), "{:?}", ignored.list());
+    }
+
+    /// The numbers of the classes of the rules that count, in the order in which they do.
+    fn counting(set: &RuleSet, width: u32) -> Vec<usize> {
+        let area = set.in_area(Viewport {
+            width,
+            ..Viewport::ASSUMED
+        });
+        let mut found = Vec::new();
+        for (index, rule) in set.rules.iter().enumerate() {
+            let Simple::Class(class) = &rule.selector.subject().0[0] else {
+                panic!("{rule:?}");
+            };
+            let order = area.order_of(rule, u32::try_from(index).unwrap());
+            found.extend(order.map(|order| (order, class[1..].parse::<usize>().unwrap())));
+        }
+        found.sort_unstable();
+        last_of_each(found.into_iter().map(|(_, class)| class).collect())
+    }
+
+    /// Without those that come again further on.
+    fn last_of_each(all: Vec<usize>) -> Vec<usize> {
+        let places = 0..all.len();
+        let last = places.filter(|&at| !all[at + 1..].contains(&all[at]));
+        last.map(|at| all[at]).collect()
+    }
+
+    /// What a page is made of in the test below: what the page or a file uses, and for which
+    /// widths.
+    type Uses = Vec<(usize, Option<u32>)>;
+
+    /// Reads a file each time it is used, as the standard says it.
+    fn read_every_time(at: usize, files: &[Uses], open: &mut Vec<usize>, width: u32) -> Vec<usize> {
+        open.push(at);
+        let mut order = Vec::new();
+        for &(file, least) in &files[at] {
+            if !open.contains(&file) && least.is_none_or(|least| width >= least) {
+                order.extend(read_every_time(file, files, open, width));
+            }
+        }
+        open.pop();
+        order.push(at);
+        order
+    }
+
+    #[test]
+    fn a_style_sheet_read_once_stands_where_its_last_use_puts_it() {
+        let mut state = 1_u32;
+        let mut random = |below: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) % below
+        };
+        let mut repeated = 0;
+        for _ in 0..3000 {
+            // The last one is the page, which nothing uses.
+            let mut uses = |most: u32| -> Uses {
+                let count = random(most + 1);
+                let one = |_| {
+                    let file = random(5) as usize;
+                    let goes_by_area = random(3) == 0;
+                    (file, goes_by_area.then(|| 700 + random(3) * 100))
+                };
+                (0..count).map(one).collect()
+            };
+            let mut pages: Vec<Uses> = (0..5).map(|_| uses(3)).collect();
+            pages.push(uses(6));
+            let media = |least: Option<u32>| {
+                least.map_or(String::new(), |least| format!("(min-width: {least}px)"))
+            };
+            // Some say their encoding, some take that of what uses them.
+            let declared: Vec<&str> = (0..5)
+                .map(|_| {
+                    ["", "", "@charset \"utf-8\";", "@charset \"koi8-r\";"][random(4) as usize]
+                })
+                .collect();
+            let charsets: Vec<&str> = (0..6)
+                .map(|_| ["", "", "charset=utf-8", "charset=big5"][random(4) as usize])
+                .collect();
+            let files: Vec<PageFile> = (0..5)
+                .map(|at| {
+                    let import = |(file, least): &(usize, _)| {
+                        format!("@import 'f{file}.css' {};", media(*least))
+                    };
+                    let imports: String = pages[at].iter().map(import).collect();
+                    let text = format!("{}{imports} .c{at} {{ color: red }}", declared[at]);
+                    file(&format!("rust-browser:test/f{at}.css"), &text)
+                })
+                .collect();
+            let link = |((file, least), charset): (&(usize, _), _)| {
+                let media = media(*least);
+                format!("<link rel=stylesheet href=f{file}.css {charset} media='{media}'>")
+            };
+            let page: String = pages[5].iter().zip(&charsets).map(link).collect();
+            let (set, _) = rules(&page, &files);
+            let encodings = 1 + ["utf-8", "big5", "koi8-r"].len();
+            assert!(set.rules.len() <= 5 * encodings, "{}", set.rules.len());
+            if charsets
+                .iter()
+                .chain(&declared)
+                .all(|charset| charset.is_empty())
+            {
+                assert!(set.rules.len() <= 5, "{}", set.rules.len());
+            }
+            for width in [650, 750, 850, 950] {
+                let mut all = read_every_time(5, &pages, &mut Vec::new(), width);
+                all.pop();
+                let length = all.len();
+                let expected = last_of_each(all);
+                repeated += length - expected.len();
+                assert_eq!(counting(&set, width), expected, "{width}: {page} {files:?}");
+            }
+        }
+        assert!(repeated > 1000, "{repeated}");
+    }
+
+    #[test]
+    fn a_style_sheet_is_read_once_for_each_encoding_that_its_uses_give_it() {
+        let files = [PageFile {
+            address: "rust-browser:test/a.css".into(),
+            bytes: b".\xE9 { color: red }".to_vec(),
+        }];
+        let link = |charset| format!("<link rel=stylesheet href=a.css charset={charset}>");
+        let page = ["koi8-r", "windows-1252", "koi8-r", "windows-1252"].map(link);
+        let (set, _) = rules(&page.concat(), &files);
+        let selectors: Vec<_> = set
+            .rules
+            .iter()
+            .map(|r| &r.selector.subject().0[0])
+            .collect();
+        let class = |name: &str| Simple::Class(name.into());
+        assert_eq!(selectors, [&class("\u{418}"), &class("\u{e9}")]);
+        // They are different rules then, so both count.
+        let area = set.in_area(Viewport::ASSUMED);
+        let mut rules = (0..).zip(&set.rules);
+        assert!(rules.all(|(index, rule)| area.order_of(rule, index).is_some()));
     }
 
     #[test]
@@ -1283,8 +1545,8 @@ mod tests {
     }
 
     #[test]
-    fn deep_imports_and_media_stop_at_their_limits() {
-        let files: Vec<PageFile> = (0..40)
+    fn imports_nest_to_any_depth_and_media_to_a_limit() {
+        let files: Vec<PageFile> = (0..1000)
             .map(|n| {
                 file(
                     &format!("rust-browser:test/{n}.css"),
@@ -1293,8 +1555,10 @@ mod tests {
             })
             .collect();
         let (set, ignored) = rules("<link rel=stylesheet href=0.css>", &files);
-        assert_eq!(set.rules.len(), MAX_IMPORT_DEPTH + 1);
-        assert!(!ignored.is_empty());
+        assert_eq!(set.rules.len(), 1000);
+        assert!(ignored.is_empty(), "{:?}", ignored.list());
+        // The last one imported comes first.
+        assert_eq!(counting(&set, 800), (0..1000).rev().collect::<Vec<_>>());
         for (outer, inner) in [
             ("media all", "supports (top: 0)"),
             ("supports (top: 0)", "media all"),
