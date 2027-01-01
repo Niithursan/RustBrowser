@@ -91,6 +91,7 @@ use windows_sys::Win32::{
             OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
             PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
             PROCESS_INFORMATION, PROCESS_MITIGATION_POLICY, ProcessChildProcessPolicy,
+            ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy,
             ProcessSystemCallDisablePolicy, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
             TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
         },
@@ -105,8 +106,73 @@ const CHILD_PROCESS_POLICY: u32 = 0x2000E;
 const LEAVE_OUT_ALL_APPLICATION_PACKAGES: u32 = 1;
 /// `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`.
 const NO_CHILD_PROCESSES: u32 = 1;
-/// `PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON`.
-const WIN32K_DISABLED: u64 = 1 << 28;
+
+// The bits that ask Windows for a restriction when a process is made, each
+// `PROCESS_CREATION_MITIGATION_POLICY_<name>_ALWAYS_ON` in `WinBase.h`. Not in windows-sys.
+/// `WIN32K_SYSTEM_CALL_DISABLE`.
+const NO_WIN32K: u64 = 1 << 28;
+/// `EXTENSION_POINT_DISABLE`.
+const NO_EXTENSION_POINTS: u64 = 1 << 32;
+/// `PROHIBIT_DYNAMIC_CODE`.
+const NO_NEW_CODE: u64 = 1 << 36;
+/// `IMAGE_LOAD_NO_REMOTE`.
+const NO_REMOTE_LIBRARIES: u64 = 1 << 52;
+/// `IMAGE_LOAD_NO_LOW_LABEL`.
+const NO_LOW_LIBRARIES: u64 = 1 << 56;
+
+/// One of Windows' own restrictions for a process, on from before it runs.
+struct Restriction {
+    /// The bit that asks for it.
+    asked: u64,
+    /// Where it is read back.
+    policy: PROCESS_MITIGATION_POLICY,
+    /// Which flags of `policy` are looked at, and what they have to be. From `winnt.h`.
+    flags: u32,
+    expected: u32,
+    /// What is wrong without it.
+    missing: &'static str,
+}
+
+/// What both programs get. That they start no others is asked for on its own
+/// ([`NO_CHILD_PROCESSES`]).
+const RESTRICTIONS: [Restriction; 5] = [
+    Restriction {
+        asked: NO_WIN32K,
+        policy: ProcessSystemCallDisablePolicy,
+        flags: 1,
+        expected: 1,
+        missing: "Win32k not disabled",
+    },
+    Restriction {
+        asked: NO_EXTENSION_POINTS,
+        policy: ProcessExtensionPointDisablePolicy,
+        flags: 1,
+        expected: 1,
+        missing: "others may add code to it",
+    },
+    // The next two flags would let a thread, or another process, turn it off.
+    Restriction {
+        asked: NO_NEW_CODE,
+        policy: ProcessDynamicCodePolicy,
+        flags: 0b111,
+        expected: 1,
+        missing: "may make code",
+    },
+    Restriction {
+        asked: NO_REMOTE_LIBRARIES,
+        policy: ProcessImageLoadPolicy,
+        flags: 0b01,
+        expected: 0b01,
+        missing: "may load libraries from other computers",
+    },
+    Restriction {
+        asked: NO_LOW_LIBRARIES,
+        policy: ProcessImageLoadPolicy,
+        flags: 0b10,
+        expected: 0b10,
+        missing: "may load libraries others can write",
+    },
+];
 /// `SE_CHANGE_NOTIFY_PRIVILEGE`, not in windows-sys as a number.
 const CHANGE_NOTIFY_PRIVILEGE: u32 = 23;
 /// The "all application packages" group, which LPAC leaves out.
@@ -255,6 +321,16 @@ pub enum Hole {
     ChildProcesses,
     /// It may make windows.
     Windows,
+    /// It may make code while it runs.
+    NewCode,
+    /// One of its threads may ask to be let off that.
+    NewCodeInThreads,
+    /// It may load libraries from other computers.
+    RemoteLibraries,
+    /// It may load libraries that programs with low rights can write.
+    LowLibraries,
+    /// Other programs may add code to it in the old ways.
+    ExtensionPoints,
     /// Another program has the container's folder open for this long.
     FolderHeld(std::time::Duration),
     /// The container is not deleted, and nobody says so.
@@ -478,6 +554,23 @@ impl Launcher {
         permissions
     }
 
+    /// The bits that ask Windows for all [`RESTRICTIONS`].
+    fn restrictions(&self) -> u64 {
+        let all = RESTRICTIONS.iter().fold(0, |all, one| all | one.asked);
+        #[cfg(feature = "misbehave")]
+        let all = match self.hole() {
+            Some(Hole::Windows) => all & !NO_WIN32K,
+            Some(Hole::ExtensionPoints) => all & !NO_EXTENSION_POINTS,
+            Some(Hole::NewCode) => all & !NO_NEW_CODE,
+            // `PROHIBIT_DYNAMIC_CODE_ALWAYS_ON_ALLOW_OPT_OUT`
+            Some(Hole::NewCodeInThreads) => all | 3 << 36,
+            Some(Hole::RemoteLibraries) => all & !NO_REMOTE_LIBRARIES,
+            Some(Hole::LowLibraries) => all & !NO_LOW_LIBRARIES,
+            _ => all,
+        };
+        all
+    }
+
     /// Deletes the container of a process that is still paused, and checks
     /// that it is gone.
     fn delete(&self, container: &mut Container) -> Result<(), LockdownError> {
@@ -558,7 +651,7 @@ impl Launcher {
         };
         let lpac = LEAVE_OUT_ALL_APPLICATION_PACKAGES;
         let no_children = NO_CHILD_PROCESSES;
-        let no_win32k = WIN32K_DISABLED;
+        let restrictions = self.restrictions();
         let job_handle = job.0.as_raw_handle();
         let inherited = [its_read.as_raw_handle(), its_write.as_raw_handle()];
         let mut attributes: Vec<(u32, *const c_void, usize)> = vec![
@@ -574,7 +667,7 @@ impl Launcher {
             ),
             (
                 PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-                (&raw const no_win32k).cast(),
+                (&raw const restrictions).cast(),
                 size_of::<u64>(),
             ),
             (
@@ -601,7 +694,6 @@ impl Launcher {
                 Some(Hole::NoJob) => Some(PROC_THREAD_ATTRIBUTE_JOB_LIST),
                 Some(Hole::NotLpac) => Some(ALL_APPLICATION_PACKAGES_POLICY),
                 Some(Hole::ChildProcesses) => Some(CHILD_PROCESS_POLICY),
-                Some(Hole::Windows) => Some(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY),
                 _ => None,
             };
             attributes.retain(|(attribute, ..)| Some(*attribute) != left_out);
@@ -1250,13 +1342,14 @@ fn verify(
     if level > SECURITY_MANDATORY_LOW_RID as u32 {
         return Err(refuse("integrity above low"));
     }
-    for (policy, step) in [
-        (ProcessSystemCallDisablePolicy, "Win32k not disabled"),
-        (ProcessChildProcessPolicy, "child processes allowed"),
-    ] {
-        if mitigation(process, policy)? & 1 != 1 {
-            return Err(refuse(step));
+    for restriction in &RESTRICTIONS {
+        let flags = mitigation(process, restriction.policy)?;
+        if flags & restriction.flags != restriction.expected {
+            return Err(refuse(restriction.missing));
         }
+    }
+    if mitigation(process, ProcessChildProcessPolicy)? & 1 != 1 {
+        return Err(refuse("child processes allowed"));
     }
     Ok(())
 }
@@ -1301,7 +1394,7 @@ fn mitigation(
     policy: PROCESS_MITIGATION_POLICY,
 ) -> Result<u32, LockdownError> {
     let mut flags = 0u32;
-    // SAFETY: both policies are one 32-bit set of flags.
+    // SAFETY: each policy asked for is one 32-bit set of flags.
     let ok = unsafe {
         GetProcessMitigationPolicy(process.as_raw_handle(), policy, (&raw mut flags).cast(), 4)
     } != 0;

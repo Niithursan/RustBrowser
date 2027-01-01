@@ -92,6 +92,48 @@ fn with_a_permission_missing_or_one_too_many_nothing_opens() {
     assert_eq!(browser.failure(asked), Failure::NotPublic);
 }
 
+/// The checks are the page process's too; this shows that they are made for this one.
+#[test]
+fn with_a_restriction_missing_nothing_opens() {
+    let mut browser = Browser::new(launcher());
+    for (hole, step) in [
+        (Hole::Windows, "Win32k not disabled"),
+        (Hole::NewCode, "may make code"),
+        (Hole::NewCodeInThreads, "may make code"),
+        (
+            Hole::RemoteLibraries,
+            "may load libraries from other computers",
+        ),
+        (Hole::LowLibraries, "may load libraries others can write"),
+        (Hole::ExtensionPoints, "others may add code to it"),
+    ] {
+        browser.launcher.make_hole(Some(hole));
+        browser.ask("127.0.0.1", "/");
+        assert!(!browser.network.is_running(), "{hole:?}: started");
+        let events = browser.until_ended();
+        let Some(Event::Ended(Stop::Lockdown(why))) = events.last() else {
+            panic!("{hole:?}: {events:?}")
+        };
+        assert!(why.contains(step), "{hole:?}: {why}");
+    }
+}
+
+#[test]
+fn it_makes_no_code_and_loads_no_library_that_others_could_write() {
+    let mut browser = Browser::new(launcher_that(Misbehaviour::Attack));
+    let libraries = attack::Libraries::new().unwrap();
+    let low = format!("library {}", libraries.low().display());
+    for order in ["code x", &low] {
+        assert_eq!(attack::attack(order), Some(0), "{order}: nobody could");
+    }
+    // Windows' code for just this.
+    assert_eq!(browser.try_to("code x"), 1655);
+    // The same library loads where only its owner can write it.
+    let ordinary = format!("library {}", libraries.ordinary().display());
+    assert_eq!(browser.try_to(&ordinary), 0);
+    assert_eq!(browser.try_to(&low), 5);
+}
+
 /// The file it must not open is open to every container.
 #[test]
 fn a_file_it_can_open_is_noticed_and_nothing_is_answered() {

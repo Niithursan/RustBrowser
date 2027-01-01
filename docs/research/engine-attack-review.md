@@ -33,7 +33,8 @@ person. Seven are fixed, and the owner accepted the eighth.
 
 Ordinary bugs were filed: #296 (titles without end, fixed since), #297 (loading that Stop does not end, fixed since), #298
 (slow pictures, fixed since), #299 (memory of style rules, fixed since), #300 (slow pages, fixed since), #301 (certificates and
-answers read too leniently, fixed since). #302 is an idea for a tighter lockdown.
+answers read too leniently, fixed since). #302 was an idea for a tighter
+lockdown, built since.
 
 ## Findings and how to repeat them
 

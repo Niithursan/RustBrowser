@@ -2157,6 +2157,24 @@ fn a_page_process_has_no_network_no_windows_and_no_child_processes() {
     assert!(listener.accept().is_err(), "somebody connected");
 }
 
+#[test]
+fn a_page_process_makes_no_code_and_loads_no_library_that_others_could_write() {
+    let mut launcher = launcher();
+    launcher.misbehave(Misbehaviour::Attack.name());
+    let mut page = attacker(&launcher, &shared_fonts());
+    let libraries = attack::Libraries::new().unwrap();
+    let low = format!("library {}", libraries.low().display());
+    for order in ["code x", &low] {
+        assert_eq!(attack::attack(order), Some(0), "{order}: nobody could");
+    }
+    // Windows' code for just this.
+    assert_eq!(try_to(&mut page, "code x"), 1655);
+    // The same library loads where only its owner can write it.
+    let ordinary = format!("library {}", libraries.ordinary().display());
+    assert_eq!(try_to(&mut page, &ordinary), 0);
+    assert_eq!(try_to(&mut page, &low), 5);
+}
+
 /// Each attack is also tried by this process, which is not locked down, to
 /// show that it would work.
 #[test]

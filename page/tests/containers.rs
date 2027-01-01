@@ -42,6 +42,14 @@ fn a_lockdown_of_which_any_part_is_missing_keeps_the_page_closed() {
         (Hole::Privileges, "has privileges"),
         (Hole::ChildProcesses, "child processes allowed"),
         (Hole::Windows, "Win32k not disabled"),
+        (Hole::NewCode, "may make code"),
+        (Hole::NewCodeInThreads, "may make code"),
+        (
+            Hole::RemoteLibraries,
+            "may load libraries from other computers",
+        ),
+        (Hole::LowLibraries, "may load libraries others can write"),
+        (Hole::ExtensionPoints, "others may add code to it"),
     ];
     // CI machines start pages without that part.
     if std::env::var("PAGE_LOCKDOWN").as_deref() != Ok("appcontainer") {

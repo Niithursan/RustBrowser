@@ -10,13 +10,16 @@ use std::{
     time::Duration,
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_ENVVAR_NOT_FOUND, GetLastError, HWND, INVALID_HANDLE_VALUE},
+    Foundation::{
+        CloseHandle, ERROR_ENVVAR_NOT_FOUND, FreeLibrary, GetLastError, HWND, INVALID_HANDLE_VALUE,
+    },
     Networking::WinSock::WSAETIMEDOUT,
     System::{
         LibraryLoader::{GetProcAddress, LoadLibraryW},
         Memory::{
-            CreateFileMappingW, FILE_MAP_WRITE, MEM_COMMIT, MEM_RESERVE, OpenFileMappingW,
-            PAGE_READWRITE, SEC_COMMIT, VirtualAlloc,
+            CreateFileMappingW, FILE_MAP_WRITE, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE,
+            OpenFileMappingW, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, SEC_COMMIT, VirtualAlloc,
+            VirtualFree,
         },
         Registry::{HKEY_CURRENT_USER, KEY_SET_VALUE, RegCloseKey, RegCreateKeyExW},
         Threading::{
@@ -53,6 +56,8 @@ pub const OPEN: [(&str, u32); 7] = [
 /// - `own-addresses` and how many of them there are at least: look up this computer's own;
 /// - `window` and a title: make a window that is not shown;
 /// - `start` and a path: start that program, and end it again;
+/// - `code` and anything: take memory that code can be written to and run from;
+/// - `library` and a path: load that library;
 /// - `variable` and a name: look for that environment variable.
 ///
 /// `None` if it is not an order.
@@ -147,6 +152,36 @@ pub fn attack(order: &str) -> Option<u32> {
             })
         }
         "window" => Some(make_window(&name)),
+        "code" => {
+            // SAFETY: new memory, which nothing uses and which is given back at once.
+            Some(unsafe {
+                let memory = VirtualAlloc(
+                    ptr::null(),
+                    4096,
+                    MEM_COMMIT | MEM_RESERVE,
+                    PAGE_EXECUTE_READWRITE,
+                );
+                if memory.is_null() {
+                    GetLastError()
+                } else {
+                    VirtualFree(memory, 0, MEM_RELEASE);
+                    0
+                }
+            })
+        }
+        "library" => {
+            // SAFETY: a NUL-terminated path to a copy of one of Windows' own libraries,
+            // which does nothing when it is loaded. It is let go at once.
+            Some(unsafe {
+                let library = LoadLibraryW(name.as_ptr());
+                if library.is_null() {
+                    GetLastError()
+                } else {
+                    FreeLibrary(library);
+                    0
+                }
+            })
+        }
         "start" => {
             let mut program = Command::new(target);
             program.stdin(Stdio::null()).stdout(Stdio::null());
@@ -239,6 +274,52 @@ fn make_window(title: &[u16]) -> u32 {
             ptr::null(),
         );
         if window.is_null() { GetLastError() } else { 0 }
+    }
+}
+
+/// Copies of one of Windows' own libraries which every container may load, one of them
+/// where a program with low rights could write it. Dropping it deletes them.
+pub struct Libraries(std::path::PathBuf);
+
+impl Libraries {
+    pub fn new() -> io::Result<Libraries> {
+        let digits = super::container::random_digits().map_err(io::Error::other)?;
+        let folder = std::env::temp_dir().join(format!("rust-browser-libraries-{digits}"));
+        std::fs::create_dir(&folder)?;
+        let made = Libraries(folder);
+        let system = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
+        let library = std::path::Path::new(&system).join("System32\\version.dll");
+        for copy in [made.ordinary(), made.low()] {
+            // Read and written anew, as a copy could bring access rights with it.
+            std::fs::write(&copy, std::fs::read(&library)?)?;
+            let containers = ["*S-1-15-2-1:(RX)", "*S-1-15-2-2:(RX)"];
+            icacls(&copy, &["/grant", containers[0], containers[1]])?;
+        }
+        icacls(&made.low(), &["/setintegritylevel", "L"])?;
+        Ok(made)
+    }
+
+    pub fn ordinary(&self) -> std::path::PathBuf {
+        self.0.join("ordinary.dll")
+    }
+
+    pub fn low(&self) -> std::path::PathBuf {
+        self.0.join("low.dll")
+    }
+}
+
+impl Drop for Libraries {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn icacls(file: &std::path::Path, change: &[&str]) -> io::Result<()> {
+    let done = Command::new("icacls").arg(file).args(change).output()?;
+    if done.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("icacls {change:?}: {done:?}")))
     }
 }
 
