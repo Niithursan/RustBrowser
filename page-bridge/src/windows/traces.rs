@@ -1,10 +1,10 @@
 //! Takes what names the person out of a process that is still paused.
 //!
 //! Windows writes the path of the program that starts a process into the new process's
-//! memory, for its own compatibility layer. The browser may be installed in the person's own
-//! folder, and then that path names their account. Where Windows puts it is not documented,
-//! so all memory that the new process has of its own is looked through. That is little,
-//! as it has not run yet.
+//! memory (measured on Windows 11, build 26300, in a small region of its own). The browser
+//! may be installed in the person's own folder, and then that path names their account. We
+//! found no documentation of where Windows puts it, so all memory that the new process has
+//! of its own is looked through. That is little, as it has not run yet.
 
 use super::{LockdownError, check, refuse};
 use std::{ffi::c_void, mem::zeroed, os::windows::ffi::OsStrExt, path::Path, ptr};

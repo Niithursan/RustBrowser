@@ -53,7 +53,7 @@ pub const OPEN: [(&str, u32); 7] = [
 ];
 
 /// Every way to ask for the name of the person's account that is tried.
-pub const ACCOUNT: [&str; 4] = ["user", "sid", "registry", "profile"];
+pub const ACCOUNT: [&str; 5] = ["user", "sid", "registry", "profile", "folders"];
 
 /// Tries `order`, one word for what to do and then what to do it to, and gives
 /// 0 if it worked, else the Windows error:
@@ -324,6 +324,14 @@ fn account_name(way: &str) -> Option<u32> {
                 _ => 0,
             },
             "registry" => read(HKEY_CURRENT_USER, "Volatile Environment", "USERNAME"),
+            // The folder that everybody's own folder is in.
+            "folders" => {
+                let drive = std::env::var("SystemRoot").ok()?;
+                match std::fs::read_dir(format!("{}\\Users", drive.get(..2)?)) {
+                    Ok(_) => 0,
+                    Err(error) => error.raw_os_error()? as u32,
+                }
+            }
             "sid" | "profile" => {
                 let mut token = ptr::null_mut();
                 if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {

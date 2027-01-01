@@ -446,11 +446,12 @@ How each page process is kept apart and held to its limits:
   environment holds only the Windows folder, and before it runs the browser erases the paths
   to the person's folder and to the browser's own program that Windows leaves in its memory
   (`page-bridge/src/windows/traces.rs`), or the page does not open. A test looks through
-  all memory of a running page process, and asks Windows for the name in four ways, which
+  all memory of a running page process, and asks Windows for the name in five ways, which
   LPAC refuses. Not covered: in the ordinary AppContainer that CI uses, Windows tells the name;
   the page program itself holds paths of the computer it was built on, which in a build of
   one's own can name the person; and a page process can learn the number (SID) of the
-  account. The network process gets no such path either, but may ask Windows for the name.
+  account. Only tried on Windows 11, and not with security software that puts code of its
+  own into every process. The network process gets no such path either, but may ask Windows for the name.
 - **Messages.** Our own format (`page-bridge/src/message.rs`): a fixed list of
   kinds, each with a direction and a largest length checked before anything is
   read, a process number, numbered in order, UTF-8 text checked. Nothing the page

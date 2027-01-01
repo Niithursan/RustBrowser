@@ -151,6 +151,8 @@ mod tests {
     fn only_what_a_browser_left_behind_is_deleted() {
         let shared = shared().unwrap();
         let digits = container::random_digits().unwrap();
+        // Or another test could take it for left behind before this one is ready.
+        let in_use = container::mark_in_use(&format!("{PREFIX}{digits}"), "test").unwrap();
         let (left, other) = (
             shared.join(format!("{PREFIX}{digits}")),
             shared.join(format!("{PREFIX}{digits}-other")),
@@ -159,6 +161,7 @@ mod tests {
             make_folder(folder).unwrap();
             fs::write(folder.join("program"), b"x").unwrap();
         }
+        drop(in_use);
         delete_abandoned();
         let (left, kept) = (left.exists(), other.exists());
         fs::remove_dir_all(&other).unwrap();
