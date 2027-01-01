@@ -110,7 +110,7 @@ impl Profile {
 
 /// Removes `folder` and all in it, if it is there. A junction or other link in
 /// its place or inside it is removed, never followed.
-fn remove_folder(folder: &Path) -> std::io::Result<()> {
+pub(super) fn remove_folder(folder: &Path) -> std::io::Result<()> {
     let removed = fs::symlink_metadata(folder).and_then(|found| {
         if found.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
             // Opens everything without following links, by handle.
@@ -146,7 +146,7 @@ impl Container {
 
     /// Makes the container `name`, which must be of our pattern and new.
     pub(super) fn named(program: Program, name: &str) -> Result<Container, LockdownError> {
-        let in_use = mark_in_use(name)?;
+        let in_use = mark_in_use(name, "claim the process's AppContainer")?;
         let sid = sid_of(name)?;
         // From here on a failure deletes whatever Windows made.
         let mut container = Container {
@@ -363,14 +363,14 @@ pub(super) fn random_digits() -> Result<String, LockdownError> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// The mutex that says a browser is at work on the container `name`, for every
-/// session of this computer.
+/// The mutex that says a browser is at work on the container or folder `name`, for
+/// every session of this computer.
 fn mutex_name(name: &str) -> Vec<u16> {
     wide(&format!("Global\\{name}"))
 }
 
-fn mark_in_use(name: &str) -> Result<OwnedHandle, LockdownError> {
-    const STEP: &str = "claim the process's AppContainer";
+/// Claims `name` for as long as the handle is open.
+pub(super) fn mark_in_use(name: &str, step: &'static str) -> Result<OwnedHandle, LockdownError> {
     let wide_name = mutex_name(name);
     // SAFETY: a NUL-terminated name and default security, which lets in only
     // this person and the system.
@@ -378,19 +378,19 @@ fn mark_in_use(name: &str) -> Result<OwnedHandle, LockdownError> {
     // SAFETY: reads the calling thread's last error; no arguments.
     let code = unsafe { GetLastError() };
     if mutex.is_null() {
-        return Err(LockdownError { step: STEP, code });
+        return Err(LockdownError { step, code });
     }
     // SAFETY: just made or opened, owned from here on.
     let mutex = unsafe { OwnedHandle::from_raw_handle(mutex) };
     if code == ERROR_ALREADY_EXISTS {
-        return Err(LockdownError { step: STEP, code });
+        return Err(LockdownError { step, code });
     }
     Ok(mutex)
 }
 
-/// Whether a living browser is at work on the container `name`. Any answer but
+/// Whether a living browser is at work on the container or folder `name`. Any answer but
 /// "there is no such mutex" counts as yes.
-fn is_in_use(name: &str) -> bool {
+pub(super) fn is_in_use(name: &str) -> bool {
     let wide_name = mutex_name(name);
     // SAFETY: a NUL-terminated name; a handle opened is closed at once, and the
     // last error is read before any other call.

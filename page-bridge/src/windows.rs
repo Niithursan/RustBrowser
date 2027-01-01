@@ -23,6 +23,8 @@ mod cores;
 mod memory;
 mod program;
 mod retrieval;
+mod stage;
+mod traces;
 #[cfg(feature = "misbehave")]
 pub mod tunnel;
 
@@ -34,6 +36,7 @@ use memory::{MemoryCheck, Process};
 use program::Permission;
 pub use program::Program;
 pub use retrieval::{Retrieve, retrieve_for_certificates};
+use stage::Stage;
 
 use std::{
     ffi::c_void,
@@ -264,7 +267,7 @@ impl Drop for Sid {
 /// run.
 pub struct Launcher {
     lockdown: Lockdown,
-    stage: PathBuf,
+    stage: Stage,
     /// The file no process started here may be able to open.
     sentinel: PathBuf,
     /// Held while a process is started: its program's access list changes
@@ -369,17 +372,18 @@ pub const RESTRICTION_HOLES: [(Hole, &str); 6] = [
 
 impl Launcher {
     /// Prepares to start processes from these programs, each at its path, and deletes
-    /// the containers that browsers which crashed left behind.
+    /// what browsers which crashed left behind.
     pub fn new(
         lockdown: Lockdown,
         programs: &[(Program, &Path)],
     ) -> Result<Launcher, LockdownError> {
         let left_behind = !container::delete_abandoned();
         let memory_check = MemoryCheck::start()?;
-        let stage = new_stage()?;
+        stage::delete_abandoned();
+        let stage = Stage::new()?;
         let launcher = Launcher {
             lockdown,
-            sentinel: stage.join("sentinel"),
+            sentinel: stage.path().join("sentinel"),
             stage,
             starting: Mutex::new(()),
             left_behind: AtomicBool::new(left_behind),
@@ -439,7 +443,7 @@ impl Launcher {
     }
 
     fn program(&self, program: Program) -> PathBuf {
-        self.stage.join(program.file_name())
+        self.stage.path().join(program.file_name())
     }
 
     /// The copy of a program that its processes run. Only for tests that
@@ -601,7 +605,7 @@ impl Launcher {
             }
             Some(Hole::BrowserStops) => {
                 println!("container {}", container.details().folder.display());
-                println!("stage {}", self.stage.display());
+                println!("stage {}", self.stage.path().display());
                 loop {
                     std::thread::park();
                 }
@@ -734,12 +738,15 @@ impl Launcher {
             command.pop();
             command.extend(wide(&format!(" {TEST_SERVER}{}", server.written())));
         }
-        // Windows finds the container's profile through LOCALAPPDATA. Nothing else of
-        // the browser's own reaches the process, such as a proxy or a list of trusted
-        // certificates to use in place of the system's.
-        let variable = |name| std::env::var(name).map_err(|_| refuse("the environment"));
-        let (local, system_root) = (variable("LOCALAPPDATA")?, variable("SystemRoot")?);
-        let environment = wide(&format!("LOCALAPPDATA={local}\0SystemRoot={system_root}\0"));
+        // Nothing else of the browser's own environment reaches the process, such as a
+        // proxy or a list of trusted certificates to use in place of the system's. Windows
+        // starts no process in a container without LOCALAPPDATA, but only puts the
+        // container's folder behind whatever it says. The real one names the person's
+        // account, and that folder is gone before the process runs.
+        let system_root = std::env::var("SystemRoot").map_err(|_| refuse("the environment"))?;
+        let environment = wide(&format!(
+            "LOCALAPPDATA={system_root}\0SystemRoot={system_root}\0"
+        ));
 
         // SAFETY: STARTUPINFOEXW is plain data; zero is its empty value.
         let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
@@ -813,6 +820,7 @@ impl Launcher {
             .job
             .verify(&child.process.handle, memory_limit)?;
         revoked?;
+        traces::remove(child.process.handle.as_raw_handle())?;
         verify(
             &child.process.handle,
             container.sid(),
@@ -833,18 +841,6 @@ impl Launcher {
             to_process: fs::File::from(to_process),
             from_process: fs::File::from(from_process),
         })
-    }
-}
-
-impl Drop for Launcher {
-    fn drop(&mut self) {
-        // The copy cannot be removed while a page process still runs it.
-        for _ in 0..40 {
-            if fs::remove_dir_all(&self.stage).is_ok() || !self.stage.exists() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
     }
 }
 
@@ -873,17 +869,6 @@ fn hold_open(folder: &Path, time: std::time::Duration) {
         std::thread::sleep(time);
         drop(held);
     });
-}
-
-/// A new folder of this browser's own for the copies of its programs. Its name is
-/// random: one with the process's number can be there already, left by a browser
-/// that crashed, because Windows uses the numbers again.
-fn new_stage() -> Result<PathBuf, LockdownError> {
-    let name = format!("rust-browser-page-{}", container::random_digits()?);
-    let stage = std::env::temp_dir().join(name);
-    // Fails if it exists.
-    fs::create_dir(&stage).map_err(|e| io_error("make the programs' folder", e))?;
-    Ok(stage)
 }
 
 /// The SIDs of `permissions`, as Windows takes them.
@@ -1940,19 +1925,6 @@ mod tests {
         assert_eq!(&out[4..8], b"page");
         assert_eq!(&out[..4], &[0; 4]);
         assert!(SharedMemory::new(0).is_err());
-    }
-
-    #[test]
-    fn every_folder_for_the_programs_is_new() {
-        let stages = [new_stage().unwrap(), new_stage().unwrap()];
-        let id = std::process::id();
-        for stage in &stages {
-            assert!(stage.is_dir());
-            // The name a browser with this number that crashed could have used.
-            assert!(!stage.ends_with(format!("rust-browser-page-{id}-0")));
-            fs::remove_dir(stage).unwrap();
-        }
-        assert_ne!(stages[0], stages[1]);
     }
 
     #[test]

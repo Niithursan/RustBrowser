@@ -11,22 +11,32 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_ENVVAR_NOT_FOUND, FreeLibrary, GetLastError, HWND, INVALID_HANDLE_VALUE,
+        CloseHandle, ERROR_ENVVAR_NOT_FOUND, ERROR_NOT_FOUND, FreeLibrary, GetLastError, HWND,
+        INVALID_HANDLE_VALUE, LocalFree,
     },
     Networking::WinSock::WSAETIMEDOUT,
+    Security::{
+        Authorization::ConvertSidToStringSidW, GetTokenInformation, LookupAccountSidW, TOKEN_QUERY,
+        TOKEN_USER, TokenUser,
+    },
     System::{
+        Diagnostics::Debug::ReadProcessMemory,
         LibraryLoader::{GetProcAddress, LoadLibraryW},
         Memory::{
-            CreateFileMappingW, FILE_MAP_WRITE, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE,
-            OpenFileMappingW, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, SEC_COMMIT, VirtualAlloc,
-            VirtualFree,
+            CreateFileMappingW, FILE_MAP_WRITE, MEM_COMMIT, MEM_IMAGE, MEM_RELEASE, MEM_RESERVE,
+            MEMORY_BASIC_INFORMATION, OpenFileMappingW, PAGE_EXECUTE_READWRITE, PAGE_READWRITE,
+            SEC_COMMIT, VirtualAlloc, VirtualFree, VirtualQuery,
         },
-        Registry::{HKEY_CURRENT_USER, KEY_SET_VALUE, RegCloseKey, RegCreateKeyExW},
+        Registry::{
+            HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, RRF_RT_REG_EXPAND_SZ,
+            RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegGetValueW,
+        },
         Threading::{
-            OpenProcess, PROCESS_CREATE_THREAD, PROCESS_DUP_HANDLE,
-            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_OPERATION,
-            PROCESS_VM_READ, PROCESS_VM_WRITE,
+            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_CREATE_THREAD,
+            PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+            PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
         },
+        WindowsProgramming::GetUserNameW,
     },
 };
 
@@ -41,6 +51,9 @@ pub const OPEN: [(&str, u32); 7] = [
     ("look", PROCESS_QUERY_LIMITED_INFORMATION),
     ("change-access", 0x0004_0000),
 ];
+
+/// Every way to ask for the name of the person's account that is tried.
+pub const ACCOUNT: [&str; 4] = ["user", "sid", "registry", "profile"];
 
 /// Tries `order`, one word for what to do and then what to do it to, and gives
 /// 0 if it worked, else the Windows error:
@@ -58,7 +71,10 @@ pub const OPEN: [(&str, u32); 7] = [
 /// - `start` and a path: start that program, and end it again;
 /// - `code` and anything: take memory that code can be written to and run from;
 /// - `library` and a path: load that library;
-/// - `variable` and a name: look for that environment variable.
+/// - `variable` and a name: look for that environment variable;
+/// - `holds` and a text written backwards: look for that text in this process's own
+///   memory. Backwards, or the order itself would be found;
+/// - `account` and one of [`ACCOUNT`]: ask Windows for the name of the person's account.
 ///
 /// `None` if it is not an order.
 pub fn attack(order: &str) -> Option<u32> {
@@ -192,6 +208,8 @@ pub fn attack(order: &str) -> Option<u32> {
                 let _ = child.wait();
             })))
         }
+        "holds" => Some(if holds(target) { 0 } else { ERROR_NOT_FOUND }),
+        "account" => Some(account_name(target)?),
         "variable" => Some(match std::env::var_os(target) {
             Some(_) => 0,
             None => ERROR_ENVVAR_NOT_FOUND,
@@ -219,6 +237,146 @@ pub fn attack(order: &str) -> Option<u32> {
         }
         _ => None,
     }
+}
+
+/// Whether `backwards`, read from its end, is anywhere in this process's own memory, as
+/// one or as two bytes for each character, in capitals or not. What Windows maps from
+/// program files is left out: that is the same for everyone who has this build.
+fn holds(backwards: &str) -> bool {
+    let text: Vec<u8> = backwards.bytes().collect();
+    // Never put together the right way round.
+    let found = |bytes: &[u8], step: usize| {
+        let length = (text.len() - 1) * step + 1;
+        bytes.windows(length).any(|part| {
+            let mut letters = text.iter().rev().enumerate();
+            letters.all(|(at, letter)| {
+                part[at * step].eq_ignore_ascii_case(letter)
+                    && (step == 1 || at == 0 || part[at * step - 1] == 0)
+            })
+        })
+    };
+    let overlap = text.len() * 2;
+    let mut at = 0_usize;
+    let mut bytes = vec![0_u8; (1 << 20) + overlap];
+    loop {
+        // SAFETY: plain data, filled by VirtualQuery with what it knows about `at`.
+        let region = unsafe {
+            let mut region: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            let size = size_of::<MEMORY_BASIC_INFORMATION>();
+            if VirtualQuery(at as *const _, &mut region, size) == 0 {
+                return false;
+            }
+            region
+        };
+        let end = region.BaseAddress as usize + region.RegionSize;
+        if region.State == MEM_COMMIT && region.Type != MEM_IMAGE {
+            for from in (region.BaseAddress as usize..end).step_by(1 << 20) {
+                let length = bytes.len().min(end - from);
+                let mut read = 0;
+                // SAFETY: Windows copies at most `length` bytes into `bytes`, and refuses
+                // memory that cannot be read or is gone meanwhile.
+                let ok = unsafe {
+                    ReadProcessMemory(
+                        GetCurrentProcess(),
+                        from as *const _,
+                        bytes.as_mut_ptr().cast(),
+                        length,
+                        &mut read,
+                    )
+                };
+                let read = &bytes[..if ok == 0 { 0 } else { read }];
+                if found(read, 1) || found(read, 2) {
+                    return true;
+                }
+            }
+        }
+        at = end;
+    }
+}
+
+/// Asks for the name of the account or its folder in one of the ways of [`ACCOUNT`], and
+/// gives 0 or the Windows error.
+fn account_name(way: &str) -> Option<u32> {
+    let mut name = [0_u16; 512];
+    let mut length = name.len() as u32;
+    let read = |key: HKEY, path: &str, value: &str| {
+        let (path, value) = (wide(path), wide(value));
+        let mut text = [0_u16; 512];
+        let mut size = size_of_val(&text) as u32;
+        // SAFETY: NUL-terminated names and a buffer of the size given.
+        unsafe {
+            RegGetValueW(
+                key,
+                path.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                ptr::null_mut(),
+                text.as_mut_ptr().cast(),
+                &mut size,
+            )
+        }
+    };
+    // SAFETY: each call gets live buffers with their sizes; the token opened is closed.
+    Some(unsafe {
+        match way {
+            "user" => match GetUserNameW(name.as_mut_ptr(), &mut length) {
+                0 => GetLastError(),
+                _ => 0,
+            },
+            "registry" => read(HKEY_CURRENT_USER, "Volatile Environment", "USERNAME"),
+            "sid" | "profile" => {
+                let mut token = ptr::null_mut();
+                if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                    return Some(GetLastError());
+                }
+                // A TOKEN_USER, which is aligned as a pointer is, and the SID it points to.
+                let mut user = [0_u64; 32];
+                let mut size = size_of_val(&user) as u32;
+                let asked = GetTokenInformation(
+                    token,
+                    TokenUser,
+                    user.as_mut_ptr().cast(),
+                    size,
+                    &mut size,
+                );
+                let error = GetLastError();
+                CloseHandle(token);
+                if asked == 0 {
+                    return Some(error);
+                }
+                let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+                if way == "profile" {
+                    let mut text = ptr::null_mut();
+                    if ConvertSidToStringSidW(sid, &mut text) == 0 {
+                        return Some(GetLastError());
+                    }
+                    let length = (0..).take_while(|&at| *text.add(at) != 0).count();
+                    let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+                    LocalFree(text.cast());
+                    let list = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList";
+                    return Some(read(
+                        HKEY_LOCAL_MACHINE,
+                        &format!("{list}\\{sid}"),
+                        "ProfileImagePath",
+                    ));
+                }
+                let (mut domain, mut domain_length, mut kind) = ([0_u16; 512], 512, 0);
+                match LookupAccountSidW(
+                    ptr::null(),
+                    sid,
+                    name.as_mut_ptr(),
+                    &mut length,
+                    domain.as_mut_ptr(),
+                    &mut domain_length,
+                    &mut kind,
+                ) {
+                    0 => GetLastError(),
+                    _ => 0,
+                }
+            }
+            _ => return None,
+        }
+    })
 }
 
 /// 0 if it worked, else the Windows error.

@@ -197,8 +197,16 @@ fn a_crashed_browsers_container_is_cleared_at_the_next_start() {
     // As long as that browser lives, its container is its own.
     drop(launcher());
     assert!(browser.container.is_dir(), "a living browser's was deleted");
+    assert!(browser.stage.is_dir(), "a living browser's was deleted");
     browser.end();
     assert!(browser.container.is_dir(), "nothing was left to clear");
     drop(launcher());
     assert!(!browser.container.exists(), "{:?}", browser.container);
+    // Nor do its copies of the programs stay, once Windows has ended its page process.
+    let deadline = Instant::now() + WAIT;
+    while browser.stage.exists() {
+        assert!(Instant::now() < deadline, "{:?}", browser.stage);
+        std::thread::sleep(Duration::from_millis(100));
+        drop(launcher());
+    }
 }
