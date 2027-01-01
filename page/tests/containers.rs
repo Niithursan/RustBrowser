@@ -5,7 +5,7 @@
 //! `Launcher` clears whatever is abandoned at that moment, whoever left it.
 #![cfg(windows)]
 
-use page_bridge::windows::{Hole, Launcher, Lockdown, Program};
+use page_bridge::windows::{Hole, Launcher, Lockdown, Program, RESTRICTION_HOLES};
 use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -41,8 +41,8 @@ fn a_lockdown_of_which_any_part_is_missing_keeps_the_page_closed() {
         (Hole::NoLimits, "its job limits something else"),
         (Hole::Privileges, "has privileges"),
         (Hole::ChildProcesses, "child processes allowed"),
-        (Hole::Windows, "Win32k not disabled"),
     ];
+    holes.extend(RESTRICTION_HOLES);
     // CI machines start pages without that part.
     if std::env::var("PAGE_LOCKDOWN").as_deref() != Ok("appcontainer") {
         holes.push((Hole::NotLpac, "not an LPAC"));

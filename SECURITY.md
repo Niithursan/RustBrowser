@@ -15,9 +15,9 @@ was taken over.
 
 | Threat | What stops it | Tests |
 | --- | --- | --- |
-| A page takes over its page process through a fault in a reader of HTML, CSS, text or pictures | The engine and the page program have no `unsafe` of their own, and every reader of a page's bytes that exists so far is fuzzed every night. The page process has no network, files, windows or child processes, and a container of its own. If any part of that cannot be confirmed, the page does not open | `a_page_process_has_no_network_no_windows_and_no_child_processes`, `a_page_process_reaches_no_other_and_writes_nowhere`, `a_lockdown_of_which_any_part_is_missing_keeps_the_page_closed`, `a_hole_in_the_lockdown_is_caught_and_nothing_is_sent`, `page/tests/containers.rs`; the full lockdown is owner checklist item 48 |
+| A page takes over its page process through a fault in a reader of HTML, CSS, text or pictures | The engine and the page program have no `unsafe` of their own, and every reader of a page's bytes that exists so far is fuzzed every night. The page process has no network, files, windows or child processes, makes no code while it runs, and has a container of its own. If any part of that cannot be confirmed, the page does not open | `a_page_process_has_no_network_no_windows_and_no_child_processes`, `a_page_process_reaches_no_other_and_writes_nowhere`, `a_page_process_makes_no_code_and_loads_no_library_that_others_could_write`, `a_lockdown_of_which_any_part_is_missing_keeps_the_page_closed`, `a_hole_in_the_lockdown_is_caught_and_nothing_is_sent`, `page/tests/containers.rs`; the full lockdown is owner checklist item 48 |
 | It attacks the browser with what it sends | A fixed list of messages, each with a direction and a largest length, checked before use; any that a correct page process could not send ends it. The browser makes the picture memory and copies from it. What waits in the browser has a limit in both directions | `a_message_out_of_order_stops_the_page_as_a_bad_message` and those beside it, `page/tests/flood.rs`, `page-bridge/tests/crashes.rs`; fuzzed every night |
-| A server takes over the network process through a fault in HTTP or TLS | `ureq` and `rustls` forbid `unsafe`; C code is only in the cryptography. A container of its own with exactly four permissions, confirmed at each start. The browser decides about every request and checks every message | `with_a_permission_missing_or_one_too_many_nothing_opens`, `it_makes_no_windows_starts_no_programs_and_opens_none_of_the_persons_files`, `a_message_that_no_correct_network_process_sends_ends_it`; the full lockdown is owner checklist item 55 |
+| A server takes over the network process through a fault in HTTP or TLS | `ureq` and `rustls` forbid `unsafe`; C code is only in the cryptography. A container of its own with exactly four permissions and the page process's restrictions, confirmed at each start. The browser decides about every request and checks every message | `with_a_permission_missing_or_one_too_many_nothing_opens`, `with_a_restriction_missing_nothing_opens`, `it_makes_no_code_and_loads_no_library_that_others_could_write`, `it_makes_no_windows_starts_no_programs_and_opens_none_of_the_persons_files`, `a_message_that_no_correct_network_process_sends_ends_it`; the full lockdown is owner checklist item 55 |
 | Someone in between, or with a withdrawn certificate, poses as a website | Only `https`, checked by Windows, and the certificate has to list the site; no way to go on after a bad certificate, and no second try with less protection | `a_server_is_only_believed_with_a_good_certificate`, `a_certificate_that_is_not_checked_in_time_counts_as_bad`, `real_revoked_certificates_are_refused_and_a_normal_site_is_accepted` |
 | A page makes the browser contact the home network or this computer | Only public addresses on port 443, and none in the same network as this computer, where IPv6 gives every device a public one. A name is looked up once and exactly the address that was judged is contacted; every redirect is judged again, and so is what a certificate has Windows ask for | `a_name_that_leads_outside_the_public_internet_is_not_contacted`, `a_redirect_is_judged_like_any_other_address`, `the_address_judged_is_the_one_contacted`, `a_certificate_has_nothing_asked_of_a_private_address`, `a_name_that_leads_to_a_private_address_or_a_neighbour_is_not_contacted`, `it_learns_all_of_this_computers_own_addresses` |
 | A page contacts servers in ways the person does not expect | Only style sheets and pictures are ever asked for; icons, `preload`, `preconnect` and `ping` cause no request | `a_page_causes_no_request_but_for_its_style_sheets_and_pictures` |
@@ -280,7 +280,8 @@ more; test pages never start it. What differs:
   `lpacEnterprisePolicyChangeNotifications`. The browser reads all four back from the paused
   process, and one missing or one too many means that nothing is asked for: without either
   of the last two Windows would accept withdrawn certificates and say nothing. Tests show that it cannot
-  make a window, start a program, open the person's files or see variables such as
+  make a window, start a program, make code while it runs, load a library that programs with
+  low rights can write, open the person's files or see variables such as
   `HTTPS_PROXY`.
 - **The local network.** The lockdown alone does not close all of it. Measured on 2026-12-22
   on Windows 11: Windows refuses it the addresses of the computer's own network if that is
@@ -394,11 +395,18 @@ How each page process is kept apart and held to its limits:
   own (see below) with no capabilities and, in the browser, as LPAC
   (without the "all application packages" group); low integrity; a filtered token
   without administrator rights or privileges; Win32k system calls disabled; no
-  child processes; a job that ends it with the browser's last handle; no standard
+  child processes; no code made while it runs; no libraries from other computers or from
+  files that programs with low rights can write (those with a low integrity label); none of
+  the old ways for other programs to add code to it (Windows calls them extension points);
+  a job that ends it with the browser's last handle; no standard
   handles; an environment of only `LOCALAPPDATA` and `SystemRoot`. All but the last two are
   read back from the suspended process before it runs: container and capabilities, LPAC (by
   Windows' own answer to whether it may open what every container may), integrity, rights
-  and privileges, Win32k, child processes, and the job with its limits. It then opens a
+  and privileges, Win32k, child processes, code, libraries and extension points, and the job
+  with its limits. Tests also try to make code and to load such a low library; a library from
+  another computer and the extension points are only read back. Security software that puts
+  code of its own into every process was not tried: it could keep both programs from
+  working, and then pages do not open. The process then opens a
   file only LPAC refuses (one a standard AppContainer could read), and the browser
   sends it nothing unless that open failed with "access denied". Any step that
   fails means the page does not open; there is no weaker fallback and no setting.

@@ -22,7 +22,7 @@ Amended on 2026-12-22, before real sites open: a thread of the browser that does
 ## Consequences
 
 - The page process opens no files and has no network. The browser gives it everything it needs, even where Windows would allow more. Fonts are shared read-only; page content and images are copied.
-- On Windows it runs under LPAC without capabilities, Win32k or child processes. It is a small program of its own, because `user32.dll` and `gdi32.dll` do not load there.
+- On Windows it runs under LPAC without capabilities, Win32k or child processes. It is a small program of its own, because `user32.dll` and `gdi32.dll` do not load there. (Amended on 2027-01-01, #302: nor can it make code while it runs, which also rules out a compiler for scripts in this process, or load libraries from other computers or from files that programs with low rights can write.)
 - Every page process starts in a new container with a random name that is never used again. Its folder and registry entries are deleted while the process is still paused, before any page code runs. This adds about 16 ms to a start. Containers left by a browser that crashed in between are cleared at the next start.
 - At every start the browser reads back from Windows that the process is in its own container and that the folder is gone. Attacks from one page process on another run in automated tests, not at every start, because a page process should not be told about others.
 - If the container cannot be made, confirmed or deleted, the lockdown has failed and the page does not open, test pages included.

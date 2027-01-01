@@ -598,11 +598,14 @@ it not tested if no Arch machine is available.
 
 CI starts page processes under a standard AppContainer only. On a real Windows
 machine, in a checkout of the release's commit, run
-`cargo test -p rust-browser-page --test page_process` (without `PAGE_LOCKDOWN`).
+`cargo test -p rust-browser-page --test page_process` and then
+`cargo test -p rust-browser-page --test containers` (without `PAGE_LOCKDOWN`).
 
 **Pass:** every test passes; among them, the page process starts as LPAC, its picture of the
 test page matches the engine's own, a picture for an old size is ignored, a file
-opened to every app container is caught as a lockdown failure, and
+opened to every app container is caught as a lockdown failure,
+`a_lockdown_of_which_any_part_is_missing_keeps_the_page_closed` shows that no page opens
+when a part of the lockdown is left out, and
 `a_page_process_reaches_no_other_and_writes_nowhere` shows every attack on another
 page process, files and the registry refused, and
 `just_below_the_limit_a_page_process_stays_and_just_above_it_is_ended` shows the hard
