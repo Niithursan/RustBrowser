@@ -1,0 +1,2 @@
+import fs from 'node:fs'; import { start } from './cdp.mjs'; import { visit } from './run.mjs'; const L = process.argv.slice(2); let at = 0; const w = {};
+await Promise.all([...Array(6)].map(async () => { while (at < L.length) { const n = L[at++], b = await start({ offline: true }); const a = await visit(b, n, { shot: 'full' }), c = await visit(b, n, { like: a.words }); fs.writeFileSync(`out/${n}.words.json`, JSON.stringify(a.words)); console.log(n, a.ok, a.words.length, c.ok, c.same, c.why || '', a.broken || ''); await b.close(); } })); process.exit(0);
