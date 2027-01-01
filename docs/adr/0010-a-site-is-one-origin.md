@@ -14,6 +14,8 @@ Amended on 2026-12-23 (#220): an address on the public internet can still be in 
 
 Amended on 2026-12-31 (#301): Windows' decision about a certificate no longer stands alone. The certificate also has to list the site itself, a name among its names and a number among its numbers, which Windows does not insist on and public issuers have to do. A certificate whose check is still going on when the time for an answer is over counts as a bad one.
 
+Amended on 2027-01-01 (#366, decision record 0015): cookies follow the registrable domain, so the Public Suffix List is used for them, and only for them. Which page process may hold which page still goes by the exact origin. Not built yet.
+
 ## Considered Options
 
 - **Scheme and registrable domain, as Chromium and Firefox do**: rejected. It needs the Public Suffix List, about 10,600 rules to ship and keep current, and groups more than an exact origin. It would save starting a page process, about 45 ms, when moving between subdomains.
@@ -31,5 +33,5 @@ Amended on 2026-12-31 (#301): Windows' decision about a certificate no longer st
 - With a page or a style sheet the page process gets the contents, final address, declared encoding and compression; with a picture only the contents. For a refused file it learns only that it could not be loaded. The browser counts reasons as codes, never with addresses.
 - A request that a correct page process could never send ends it. A correct request that the rules refuse only makes the file missing.
 - A site's own content rules (Content Security Policy) are not applied in milestone 2. An injected picture or style may load where other browsers block it, and a page may look slightly different.
-- A page process that was taken over can send out what it holds, by putting it in the address of a picture. This is accepted: it holds one site's page and files, without cookies or sign-ins, though some pages are readable only from where the person is, such as journals on a university network.
+- A page process that was taken over can send out what it holds, by putting it in the address of a picture. This is accepted: it holds one site's page and files, without cookies or sign-ins, though some pages are readable only from where the person is, such as journals on a university network. (Amended on 2027-01-01: once cookies are built, it may hold a signed-in page, though never a cookie. The owner accepted that for throwaway accounts only; see decision record 0015.)
 - Scripts or cookies would reopen this record, because both have rules that follow the registrable domain.
