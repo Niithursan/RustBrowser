@@ -15,7 +15,7 @@ use page_bridge::{
         host::{Event, HANG, Stop},
         session::{LONGEST_SILENCE, WINDOW},
     },
-    windows::{Hole, Program, attack},
+    windows::{Hole, Program, RESTRICTION_HOLES, attack},
 };
 use request_rules::Failure;
 use std::{
@@ -96,17 +96,7 @@ fn with_a_permission_missing_or_one_too_many_nothing_opens() {
 #[test]
 fn with_a_restriction_missing_nothing_opens() {
     let mut browser = Browser::new(launcher());
-    for (hole, step) in [
-        (Hole::Windows, "Win32k not disabled"),
-        (Hole::NewCode, "may make code"),
-        (Hole::NewCodeInThreads, "may make code"),
-        (
-            Hole::RemoteLibraries,
-            "may load libraries from other computers",
-        ),
-        (Hole::LowLibraries, "may load libraries others can write"),
-        (Hole::ExtensionPoints, "others may add code to it"),
-    ] {
+    for (hole, step) in RESTRICTION_HOLES {
         browser.launcher.make_hole(Some(hole));
         browser.ask("127.0.0.1", "/");
         assert!(!browser.network.is_running(), "{hole:?}: started");

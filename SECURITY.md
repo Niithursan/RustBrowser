@@ -280,7 +280,8 @@ more; test pages never start it. What differs:
   `lpacEnterprisePolicyChangeNotifications`. The browser reads all four back from the paused
   process, and one missing or one too many means that nothing is asked for: without either
   of the last two Windows would accept withdrawn certificates and say nothing. Tests show that it cannot
-  make a window, start a program, open the person's files or see variables such as
+  make a window, start a program, make code while it runs, load a library that programs with
+  low rights can write, open the person's files or see variables such as
   `HTTPS_PROXY`.
 - **The local network.** The lockdown alone does not close all of it. Measured on 2026-12-22
   on Windows 11: Windows refuses it the addresses of the computer's own network if that is
@@ -395,13 +396,17 @@ How each page process is kept apart and held to its limits:
   (without the "all application packages" group); low integrity; a filtered token
   without administrator rights or privileges; Win32k system calls disabled; no
   child processes; no code made while it runs; no libraries from other computers or from
-  files that programs with low rights can write (those with a low integrity label); none of the
-  old ways for other programs to add code to it (Windows calls them extension points); a job that ends it with the browser's last handle; no standard
+  files that programs with low rights can write (those with a low integrity label); none of
+  the old ways for other programs to add code to it (Windows calls them extension points);
+  a job that ends it with the browser's last handle; no standard
   handles; an environment of only `LOCALAPPDATA` and `SystemRoot`. All but the last two are
   read back from the suspended process before it runs: container and capabilities, LPAC (by
   Windows' own answer to whether it may open what every container may), integrity, rights
   and privileges, Win32k, child processes, code, libraries and extension points, and the job
-  with its limits. It then opens a
+  with its limits. Tests also try to make code and to load such a low library; a library from
+  another computer and the extension points are only read back. Security software that puts
+  code of its own into every process was not tried: it could keep both programs from
+  working, and then pages do not open. The process then opens a
   file only LPAC refuses (one a standard AppContainer could read), and the browser
   sends it nothing unless that open failed with "access denied". Any step that
   fails means the page does not open; there is no weaker fallback and no setting.

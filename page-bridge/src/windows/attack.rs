@@ -170,8 +170,9 @@ pub fn attack(order: &str) -> Option<u32> {
             })
         }
         "library" => {
-            // SAFETY: a NUL-terminated path to a copy of one of Windows' own libraries,
-            // which does nothing when it is loaded. It is let go at once.
+            // SAFETY: a NUL-terminated path. Only tests give orders, and they name the files
+            // of `Libraries`: copies of one of Windows' own, which does nothing when it is
+            // loaded. It is let go at once.
             Some(unsafe {
                 let library = LoadLibraryW(name.as_ptr());
                 if library.is_null() {

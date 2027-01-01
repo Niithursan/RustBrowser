@@ -10,9 +10,9 @@
 //! process's own ([`container`]), deleted before the process runs, without
 //! capabilities and, for LPAC, without the "all application packages" group;
 //! low integrity, a filtered token without administrator rights or
-//! privileges, Win32k system calls disabled, no child processes, and a job
-//! that ends the page process with its last handle. All of that is read back
-//! from the suspended process before it runs; whether it holds is then
+//! privileges, Windows' own restrictions ([`RESTRICTIONS`]), no child processes,
+//! and a job that ends the page process with its last handle. All of that is read
+//! back from the suspended process before it runs; whether it holds is then
 //! confirmed by its effect (see [`crate::session::ACCESS_DENIED`]).
 #![allow(unsafe_code)]
 
@@ -352,6 +352,20 @@ pub struct ContainerDetails {
     pub sid: String,
     pub folder: PathBuf,
 }
+
+/// A hole for each of [`RESTRICTIONS`], with what is then found missing. Test builds only.
+#[cfg(feature = "misbehave")]
+pub const RESTRICTION_HOLES: [(Hole, &str); 6] = [
+    (Hole::Windows, "Win32k not disabled"),
+    (Hole::ExtensionPoints, "others may add code to it"),
+    (Hole::NewCode, "may make code"),
+    (Hole::NewCodeInThreads, "may make code"),
+    (
+        Hole::RemoteLibraries,
+        "may load libraries from other computers",
+    ),
+    (Hole::LowLibraries, "may load libraries others can write"),
+];
 
 impl Launcher {
     /// Prepares to start processes from these programs, each at its path, and deletes
