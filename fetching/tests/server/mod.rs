@@ -5,7 +5,7 @@
 
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
-    KeyPair, KeyUsagePurpose,
+    KeyPair, KeyUsagePurpose, SanType,
 };
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::PrivateKeyDer;
@@ -66,14 +66,29 @@ impl Issuer {
         Arc::new(certified)
     }
 
+    /// One that names the server only as its owner, and has no list of names.
+    pub fn issue_without_list(&self, name: &str) -> Arc<CertifiedKey> {
+        let mut params = CertificateParams::default();
+        params.distinguished_name.push(DnType::CommonName, name);
+        Arc::new(self.sign(params, Dates::Now))
+    }
+
+    /// One whose list has this number, but as the name of a server.
+    pub fn issue_for_number_as_name(&self, number: &str) -> Arc<CertifiedKey> {
+        let mut params = CertificateParams::default();
+        params.subject_alt_names = vec![SanType::DnsName(number.try_into().unwrap())];
+        Arc::new(self.sign(params, Dates::Now))
+    }
+
     fn certified(&self, names: &[&str], dates: Dates) -> CertifiedKey {
-        let mut params = CertificateParams::new(
-            names
-                .iter()
-                .map(|&name| name.to_owned())
-                .collect::<Vec<_>>(),
+        let names = names.iter().map(|&name| name.to_owned());
+        self.sign(
+            CertificateParams::new(names.collect::<Vec<_>>()).unwrap(),
+            dates,
         )
-        .unwrap();
+    }
+
+    fn sign(&self, mut params: CertificateParams, dates: Dates) -> CertifiedKey {
         params.use_authority_key_identifier_extension = true;
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         (params.not_before, params.not_after) = match dates {

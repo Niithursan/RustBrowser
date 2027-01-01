@@ -12,6 +12,8 @@ Amended again on 2026-12-22 (#212): the exception is closed, though not by the l
 
 Amended on 2026-12-23 (#220): an address on the public internet can still be in the visitor's own network, because IPv6 gives every device there a public one. So addresses in the same network as one of this computer's own are refused as well, for pages, files and what certificates name. The first 64 bits are compared for IPv6 and 24 for IPv4. A website in the same part of a network as the computer, such as a university's own, can then not be read in the own engine; the system engine opens it. The router's public IPv4 address and other parts of a divided network are not recognised, which the owner accepted.
 
+Amended on 2026-12-31 (#301): Windows' decision about a certificate no longer stands alone. The certificate also has to list the site itself, a name among its names and a number among its numbers, which Windows does not insist on and public issuers have to do. A certificate whose check is still going on when the time for an answer is over counts as a bad one.
+
 ## Considered Options
 
 - **Scheme and registrable domain, as Chromium and Firefox do**: rejected. It needs the Public Suffix List, about 10,600 rules to ship and keep current, and groups more than an exact origin. It would save starting a page process, about 45 ms, when moving between subdomains.

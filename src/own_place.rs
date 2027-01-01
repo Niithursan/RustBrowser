@@ -486,7 +486,7 @@ pub enum Refusal {
     /// Today is not within the dates of its certificate.
     #[serde(rename = "refused_certificate_expired")]
     CertificateExpired,
-    /// Its certificate belongs to another server.
+    /// Its certificate does not list the server.
     #[serde(rename = "refused_certificate_wrong_name")]
     CertificateWrongName,
     /// Nobody this computer trusts has issued its certificate.
@@ -680,7 +680,7 @@ impl Refusal {
             ),
             Refusal::CertificateWrongName => (
                 "This site’s certificate is not valid",
-                "It belongs to another site, so somebody may be pretending to be this one.",
+                "It does not name this site as it should, so somebody may be pretending to be this one.",
                 BAD_CERTIFICATE,
                 &[TryAgain],
             ),
@@ -697,8 +697,8 @@ impl Refusal {
                 &[TryAgain],
             ),
             Refusal::CertificateOther => (
-                "This site’s certificate is not valid",
-                "Windows does not accept it, so nobody can tell whether this is really the site.",
+                "This site’s certificate could not be accepted",
+                "Windows does not accept it, or could not check it in time, so nobody can tell whether this is really the site.",
                 BAD_CERTIFICATE,
                 &[TryAgain],
             ),

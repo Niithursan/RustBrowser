@@ -33,7 +33,7 @@ person. Seven are fixed, and the owner accepted the eighth.
 
 Ordinary bugs were filed: #296 (titles without end, fixed since), #297 (loading that Stop does not end, fixed since), #298
 (slow pictures, fixed since), #299 (memory of style rules, fixed since), #300 (slow pages, fixed since), #301 (certificates and
-answers read too leniently). #302 is an idea for a tighter lockdown.
+answers read too leniently, fixed since). #302 is an idea for a tighter lockdown.
 
 ## Findings and how to repeat them
 
@@ -117,7 +117,7 @@ To see a fixed one fail, put its test on `c52f21a`. The lockdown is LPAC unless
 | 60,000 odd addresses: strange numbers, IPv6 forms, invisible characters, logins, ports; typed, as a picture and as a redirect | Only public addresses on port 443, at most one lookup, clean requests |
 | Our list of private ranges against a second one made from the IANA registries | The same, or stricter |
 | A name that changes its address after it was judged; mixed answers; more than 20 redirects | Held |
-| Bad certificates: wrong name or purpose, expired, limits of the issuer, an issuer that may not be one | Refused with nothing sent, apart from the two kinds in #301 |
+| Bad certificates: wrong name or purpose, expired, limits of the issuer, an issuer that may not be one | Refused with nothing sent, apart from the two kinds in #301 (fixed since) |
 | 29 malformed answers, whole and cut, each with a second request after it; answers nobody asked for | Never a wrong second answer |
 
 **Readers of hostile bytes** (HTML, CSS, PNG, JPEG, GIF, text encodings, gzip, `data:`): no

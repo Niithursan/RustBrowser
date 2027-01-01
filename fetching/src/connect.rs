@@ -7,12 +7,16 @@ use crate::tcp::Tcp;
 use crate::testing::TestServer;
 use crate::{Cancel, LONGEST_KEPT};
 use request_rules::{CertificateProblem, Failure, is_beside, is_public};
-use rustls::client::Resumption;
-use rustls::client::danger::ServerCertVerifier;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::{Resumption, verify_server_name};
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
-use rustls::pki_types::ServerName;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::server::ParsedCertificate;
 use rustls::version::{TLS12, TLS13};
-use rustls::{CertificateError, ClientConfig, ClientConnection, StreamOwned};
+use rustls::{
+    CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme,
+    StreamOwned,
+};
 use rustls_platform_verifier::Verifier;
 use std::cell::RefCell;
 use std::fmt;
@@ -292,7 +296,8 @@ pub struct Tls {
 }
 
 impl Tls {
-    /// This computer's own check decides on certificates. On Windows it also asks the
+    /// This computer's own check decides on certificates, and they have to list the
+    /// server's name ([`Listed`]). On Windows it also asks the
     /// addresses a certificate names for its issuer and whether it was revoked, unless
     /// the program has it do so through [`certificate_file`](crate::certificate_file).
     pub fn new() -> Result<Tls, Failure> {
@@ -309,7 +314,7 @@ impl Tls {
             .map_err(|_| Failure::Encryption)?
             // Its name for any check but the one built into `rustls`.
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_custom_certificate_verifier(Arc::new(Listed(verifier)))
             .with_no_client_auth();
         let kept = Kept::new(LONGEST_KEPT);
         config.resumption = Resumption::store(Arc::new(Sessions(kept.clone())));
@@ -317,6 +322,62 @@ impl Tls {
             config: Arc::new(config),
             kept,
         })
+    }
+}
+
+/// Another check, and then that the certificate itself lists the server: a name among its
+/// names, a number among its numbers. Windows also takes the name of a certificate's owner
+/// if there is no list, and a number written as a name. Public issuers may issue neither.
+///
+/// From the start of a check until the certificate was found to be good, the request that
+/// this thread waits for has it in doubt, which tells why there was no answer in time.
+#[derive(Debug)]
+struct Listed<V>(V);
+
+impl<V: ServerCertVerifier> ServerCertVerifier for Listed<V> {
+    fn verify_server_cert(
+        &self,
+        certificate: &CertificateDer<'_>,
+        others: &[CertificateDer<'_>],
+        server: &ServerName<'_>,
+        ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let doubt_it = |doubt| {
+            ASKING.with_borrow(|asking| {
+                if let Some(asking) = asking {
+                    asking.cancel.doubt_certificate(doubt);
+                }
+            });
+        };
+        doubt_it(true);
+        // First, as it says best what is wrong.
+        let checked = (self.0).verify_server_cert(certificate, others, server, ocsp, now)?;
+        verify_server_name(&ParsedCertificate::try_from(certificate)?, server)?;
+        doubt_it(false);
+        Ok(checked)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls12_signature(message, certificate, signed)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls13_signature(message, certificate, signed)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.supported_verify_schemes()
     }
 }
 
@@ -351,6 +412,7 @@ impl<In: Transport> Connector<In> for Tls {
             connection: ASKING.with_borrow_mut(|asking| asking.as_mut()?.connection.take()),
             kept_in: self.kept.clone(),
             used_for: None,
+            is_free: false,
             reused: false,
             answered: false,
         }))
@@ -392,8 +454,10 @@ pub struct Encrypted<In: Transport> {
     /// Ends it from another thread.
     connection: Option<Weak<dyn ShutdownHandle>>,
     kept_in: Arc<Kept>,
-    /// The request it is used for.
+    /// The request it is used for, or was used for last.
     used_for: Option<Cancel>,
+    /// That request is done with it.
+    is_free: bool,
     /// An earlier request was answered over it.
     reused: bool,
     /// Something has arrived since the last request was sent.
@@ -431,6 +495,7 @@ impl<In: Transport> Transport for Encrypted<In> {
                 self.kept_in.used(connection);
                 asking.cancel.uses(connection.clone()).map_err(stop)?;
                 self.used_for = Some(asking.cancel.clone());
+                self.is_free = false;
             }
             Ok::<_, Error>(())
         })?;
@@ -459,14 +524,19 @@ impl<In: Transport> Transport for Encrypted<In> {
     fn is_open(&mut self) -> bool {
         // `ureq` asks once a request is done with it, and before the next one. First, so
         // that ending the one before from now on does not close it for the next.
-        if let Some(done) = self.used_for.take() {
+        // `ureq` is done with an answer without contents before anyone could look at it. The
+        // next request can only have its connection once somebody has.
+        let was_free = std::mem::replace(&mut self.is_free, true);
+        let may_be_used = self.used_for.as_ref().is_none_or(|done| {
             done.lets_go();
-        }
+            done.allows_reuse().unwrap_or(!was_free)
+        });
         let tls = self.stream.conn.process_new_packets();
         let nothing_waits =
             tls.is_ok_and(|state| state.plaintext_bytes_to_read() == 0 && !state.peer_has_closed());
         let below = self.stream.sock.get_mut();
-        let is_open = nothing_waits && below.buffers().input().is_empty() && below.is_open();
+        let is_open =
+            may_be_used && nothing_waits && below.buffers().input().is_empty() && below.is_open();
         // `ureq` closes any other.
         if let (true, Some(connection)) = (is_open, &self.connection) {
             self.kept_in.unused(connection);

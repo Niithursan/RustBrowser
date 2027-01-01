@@ -168,7 +168,8 @@ sets no limit on contents; the rules stop taking them (`request-rules/src/loader
 
 - Our name lookup. `ureq` hands the time that is left to whoever looks names up, and ours
   asks the system, which knows no limit.
-- The certificate check. It runs between two reads of the connection, and only those are
+- The certificate check, after which a time that ran out meanwhile is a problem with the
+  certificate and not `NoAnswer`. It runs between two reads of the connection, and only those are
   timed. Four issuer addresses where nothing answered held a request for 15 seconds.
 - The limit for connecting starts again for the encryption after it, so both together can
   take twice as long.
@@ -222,7 +223,7 @@ certificates that were withdrawn and those Windows no longer trusts.
 | Library | Version | For | `unsafe` blocks |
 | --- | --- | --- | ---: |
 | `rustls` | 0.23.49 | TLS | 0, forbidden |
-| `rustls-webpki` | 0.103.17 | Reads certificates; decides on them on Linux only | 0 |
+| `rustls-webpki` | 0.103.17 | Reads certificates; on both systems it checks that one lists the server's name, on Linux it decides on all else too | 0 |
 | `rustls-pki-types` | 1.16.0 | Types for certificates and names | 2 |
 | `untrusted` | 0.9.0 | Reads bytes without going past their end | 0 |
 | `subtle` | 2.6.1 | Compares secrets in constant time | 2 |
