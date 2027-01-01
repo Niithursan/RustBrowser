@@ -436,10 +436,22 @@ How each page process is kept apart and held to its limits:
   the site itself; nothing a page process says changes it. No real site opens
   when the memory check (below) does not see all memory Windows counts.
 - **Nothing from disk or the network.** The page program runs from a copy in a
-  folder of the browser's own in the temporary folder. A page process's container may
-  read that copy only while the process is started, not once it runs. It receives the
-  page and the style sheets and picture files it asks for in messages, in pieces of at
-  most 64 KiB, and the fonts as memory it can read but not change.
+  folder of the browser's own in `%ProgramData%`, which only the person, administrators and
+  the system may use. Folders left by a browser that crashed are deleted at the next start.
+  A page process's container may read that copy only while the process is started, not once
+  it runs. It receives the page and the style sheets and picture files it asks for in
+  messages, in pieces of at most 64 KiB, and the fonts as memory it can read but not change.
+- **No name of the person.** The Windows account's name is in the path of the person's
+  folder, so a page process gets no such path: its program does not run from there, its
+  environment holds only the Windows folder, and before it runs the browser erases the paths
+  to the person's folder and to the browser's own program that Windows leaves in its memory
+  (`page-bridge/src/windows/traces.rs`), or the page does not open. A test looks through
+  all memory of a running page process, and asks Windows for the name in five ways, which
+  LPAC refuses. Not covered: in the ordinary AppContainer that CI uses, Windows tells the name;
+  the page program itself holds paths of the computer it was built on, which in a build of
+  one's own can name the person; and a page process can learn the number (SID) of the
+  account. Only tried on Windows 11, and not with security software that puts code of its
+  own into every process. The network process gets no such path either, but may ask Windows for the name.
 - **Messages.** Our own format (`page-bridge/src/message.rs`): a fixed list of
   kinds, each with a direction and a largest length checked before anything is
   read, a process number, numbered in order, UTF-8 text checked. Nothing the page

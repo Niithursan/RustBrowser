@@ -31,6 +31,9 @@ const WAIT: Duration = Duration::from_secs(20);
 /// optimised reads slowly on a busy machine.
 const LONG_WAIT: Duration = Duration::from_secs(180);
 
+/// Windows' own number.
+const ERROR_NOT_FOUND: u32 = 1168;
+
 fn lockdown() -> Lockdown {
     match std::env::var("PAGE_LOCKDOWN").as_deref() {
         Ok("appcontainer") => Lockdown::AppContainer,
@@ -2155,6 +2158,39 @@ fn a_page_process_has_no_network_no_windows_and_no_child_processes() {
         assert_ne!(error, "0", "{order}");
     }
     assert!(listener.accept().is_err(), "somebody connected");
+}
+
+/// A page that could read all of its process's memory must not learn who the person is.
+#[test]
+fn a_page_process_does_not_know_the_name_of_the_persons_account() {
+    let mut launcher = launcher();
+    launcher.misbehave(Misbehaviour::Attack.name());
+    let fonts = shared_fonts();
+    let mut attacker = attacker(&launcher, &fonts);
+    // Without the drive, which Windows writes in several ways. This program stands for the
+    // browser, whose own path can name the person too.
+    let backwards = |path: &str| path[2..].chars().rev().collect::<String>();
+    let browser = std::env::current_exe().unwrap();
+    let person = std::env::var("USERPROFILE").unwrap();
+    for path in [&person, browser.to_str().unwrap()] {
+        let found = try_to(&mut attacker, &format!("holds {}", backwards(path)));
+        assert_eq!(found, ERROR_NOT_FOUND, "its memory holds {path}");
+    }
+    // That look does find what is there.
+    let system = std::env::var("SystemRoot").unwrap();
+    let order = format!("holds {}", backwards(&system));
+    assert_eq!(try_to(&mut attacker, &order), 0);
+    // CI machines start pages in an ordinary AppContainer, to which Windows tells the name.
+    let ways = attack::ACCOUNT
+        .iter()
+        .filter(|_| lockdown() == Lockdown::Lpac);
+    for way in ways {
+        let order = format!("account {way}");
+        assert_eq!(attack::attack(&order), Some(0), "{order}: nobody could");
+        let error = try_to(&mut attacker, &order);
+        println!("{order}: {error}");
+        assert_ne!(error, 0, "{order}");
+    }
 }
 
 #[test]
