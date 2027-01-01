@@ -5,8 +5,8 @@ Windows 11.
 
 **Short answer.**
 
-- 27 sites were measured, each with one task that fails with scripts off. 24 are candidates; three are left out (two need WebGL or WebAssembly, which the map rules out, and one is a demo, not a site).
-- **Recommended list of eight:** Hacker News (collapse a thread), crontab.guru, GOV.UK (search suggestions), the Rust Book (search), the Go Playground (Run), Wikipedia (sort a table), crates.io (search) and MDN (search). All eight ran to the end with only the features in the table "The eight" below. None of them needs a third party's sign-in, a canvas, a worker, a WebSocket, IndexedDB or a service worker.
+- 27 sites were measured, each with one task that fails with scripts off. 24 are candidates; three are left out (one needs WebAssembly and one probably WebGL, which the map rules out, and one is a demo, not a site).
+- **Recommended list of eight:** Hacker News (collapse a thread), crontab.guru, GOV.UK (search suggestions), the Rust Book (search), the Go Playground (Run), Wikipedia (sort a table), crates.io (search) and MDN (search). Together they need 34 of the 89 groups of page features tried, on top of the everyday ones, and 12 groups of newer syntax. Each still ran to the end with everything it does not need taken away. None of them needs a third party's sign-in, a canvas, a worker, a WebSocket, IndexedDB or a service worker.
 - **The language comes first and is not optional.** A script that does not parse never runs, and 26 of the 27 pages contain syntax from ES2015 or later. 18 of the 24 candidates contain async functions, 14 `?.` or `??`, 9 modules, 8 class fields or private names. A modern parser is needed from about the eighth site on, whatever the page features.
 - **Pages touch far more than they need.** All sites together used 1,013 different members of the page's objects, and a single one between 18 and 432. But when features were taken away one after the other, the easiest eight sites still worked with at most 11 of the 89 groups tried, and the hardest with 34.
 - **`document.cookie` was used by 16 sites and needed by none** of these signed-out tasks. The same holds for service workers, WebSocket, `PerformanceObserver` and `requestIdleCallback`.
@@ -56,7 +56,7 @@ The order is the unlock order of the next section. **M** throughout.
 
 Left out after measuring:
 
-- **play2048.co**: the board is drawn in a worker by a library that asks for WebGL. Its words alone would pass the test, the board would not show.
+- **play2048.co**: the page hands its board to a worker, and the drawing library it loads asks for WebGL by name in its code. That it really uses WebGL here was not seen (**E**), because the measuring does not reach into workers.
 - **Rust Playground**: runs two WebAssembly files, and without `WebAssembly` the task failed.
 - **TodoMVC (React)**: a demo. It is useful as a small React test (235 KB, needs 9 groups and the `with` statement in generated code).
 
@@ -140,6 +140,39 @@ information (7), style sheet rules (7), trusted types (6), service workers (5),
 Never needed does not mean safe to leave out for other tasks: cookies are needed
 for signing in, and sites often have a second way when a feature is missing.
 
+## Every site by itself
+
+What each site needs in all, and the newer syntax in its scripts (**M**). Short
+names stand for the groups above. The full lists, with every page member and
+built-in that was used, are in [`results.json`](script-needs/results.json).
+
+| Site | Page features needed | Syntax that ran | Only present |
+| --- | --- | --- | --- |
+| Hacker News | URL, innerHTML | none | ES2015 |
+| time.gov | DOMParser, XMLHttpRequest, setInterval, innerHTML | none |  |
+| arXiv | eval, box sizes, cloneNode, innerHTML | ES2015 |  |
+| WebAIM | box sizes, URLSearchParams, cloneNode, fragments, innerHTML | ES2015 |  |
+| hn.algolia.com | eval, localStorage, box sizes, XMLHttpRequest, SVG elements, innerHTML, querySelector | ES2015 |  |
+| crontab.guru | requestAnimationFrame, pushState | ES2015, async, object spread |  |
+| Wikipedia | createHTMLDocument, requestAnimationFrame, eval, localStorage, URL, cloneNode, fragments, classList, innerHTML, querySelector | ES2015, async | async generators |
+| Go Playground | createHTMLDocument, getComputedStyle, box sizes, XMLHttpRequest, URL, closest, cloneNode, fragments, classList, innerHTML, querySelector | ES2015, async, `?.` `??` |  |
+| Rust Book | custom elements, matchMedia, box sizes, append and its like, classList, innerHTML | ES2015, `?.` `??` |  |
+| Python docs | DOMParser, localStorage, fetch, URLSearchParams, dataset, classList, innerHTML, querySelector | ES2015, async, ES2018 regex, `?.` `??` |  |
+| GOV.UK | fetch, URL, dataset, closest, innerHTML, querySelector | ES2015, modules (tags only) | async |
+| pkg.go.dev | dialog, IntersectionObserver, dataset, closest, classList, querySelector | ES2015, async, object spread, `?.` `??`, modules |  |
+| Rust std docs | text encoding, insertAdjacentHTML, append and its like, classList, innerHTML, querySelector | ES2015, generators, async, async generators, ES2018 regex |  |
+| DevDocs | CSS.supports, requestAnimationFrame, localStorage, matchMedia, getComputedStyle, pushState, new Event, XMLHttpRequest, URL, insertAdjacentHTML, closest, cloneNode, classList, innerHTML, querySelector | ES2015, async, object spread, ES2018 regex, `?.` `??`, `??=`, class fields, modules |  |
+| crates.io | custom elements, queueMicrotask, text encoding, AbortController, Proxy, WeakMap, matchMedia, pushState, fetch, URLSearchParams, URL, template element, append and its like, closest, cloneNode, fragments, innerHTML, querySelector | ES2015, async, `**`, object spread, ES2018 regex, `?.` `??`, `??=`, class fields, modules, `import()` | generators |
+| caniuse.com | FormData, tree walkers, shadow DOM, custom elements, constructed sheets, Proxy, WeakMap, matchMedia, getComputedStyle, XMLHttpRequest, fetch, URLSearchParams, URL, template element, append and its like, cloneNode, fragments, classList, innerHTML, querySelector | ES2015, generators, async, object spread, `?.` `??`, `??=` |  |
+| MDN | dialog, performance.now, crypto random, tree walkers, ranges and selection, shadow DOM, custom elements, constructed sheets, AbortController, WeakMap, fetch, URLSearchParams, URL, template element, dataset, cloneNode, innerHTML, querySelector | ES2015, async, object spread, ES2018 regex, `?.` `??`, `??=`, class fields, modules, `import()` |  |
+| Excalidraw | canvas 2D, performance entries, crypto random, ranges and selection, requestAnimationFrame, WeakMap, pointer events, localStorage, getComputedStyle, box sizes, URLSearchParams, URL, SVG elements, append and its like, dataset, closest, classList, querySelector | ES2015, generators, async, `**`, object spread, ES2018 regex, `?.` `??`, modules, `import()` | async generators |
+| Pomofocus | audio and media, worker, IndexedDB, performance entries, performance.now, requestAnimationFrame, AbortController, Proxy, WeakMap, URLSearchParams, URL, SVG elements, querySelector | ES2015, async, object spread, `?.` `??`, `??=`, class fields | generators, async generators |
+| Desmos | URL, worker, crypto random, Blob, ResizeObserver, MutationObserver, requestAnimationFrame, eval, WeakMap, matchMedia, box sizes, URLSearchParams, append and its like, dataset, cloneNode, fragments, classList, innerHTML, querySelector, IntersectionObserver | ES2015, generators, async, `**`, object spread |  |
+| Our World in Data | CSS.supports, navigation API, performance.now, crypto random, IntersectionObserver, ResizeObserver, MutationObserver, requestAnimationFrame, Intl, text encoding, AbortController, Proxy, WeakMap, pointer events, matchMedia, getComputedStyle, box sizes, fetch, URLSearchParams, URL, SVG elements, append and its like, dataset, closest, classList, querySelector | ES2015, generators, async, `**`, object spread, ES2018 regex, `?.` `??`, `??=`, class fields | async generators, BigInt, `import()` |
+| Rust users forum | structuredClone, FormData, CSS.supports, performance entries, WeakRef, createHTMLDocument, IntersectionObserver, ResizeObserver, MutationObserver, Intl, text encoding, AbortController, Proxy, WeakMap, matchMedia, getComputedStyle, box sizes, pushState, new Event, XMLHttpRequest, fetch, URLSearchParams, URL, SVG elements, insertAdjacentHTML, append and its like, dataset, setInterval, classList, innerHTML, querySelector | ES2015, generators, async, `**`, object spread, ES2018 regex, `?.` `??`, `??=`, class fields, modules, `import()` | async generators, BigInt |
+| GitHub | Blob, performance entries, performance.now, tree walkers, custom elements, IntersectionObserver, ResizeObserver, MutationObserver, queueMicrotask, requestAnimationFrame, Intl, text encoding, AbortController, base64, Proxy, WeakMap, matchMedia, getComputedStyle, box sizes, scrolling by scripts, pushState, new Event, fetch, URLSearchParams, URL, SVG elements, template element, append and its like, dataset, closest, setInterval, classList, innerHTML, querySelector | ES2015, generators, async, `**`, object spread, ES2018 regex, `?.` `??`, `??=`, class fields, modules, `import()` | async generators, BigInt |
+| Bluesky | streams, web animations, performance.now, IntersectionObserver, ResizeObserver, MutationObserver, queueMicrotask, requestAnimationFrame, Intl, text encoding, base64, Proxy, WeakMap, sessionStorage, localStorage, matchMedia, getComputedStyle, box sizes, scrolling by scripts, pushState, fetch, URLSearchParams, URL, SVG elements, append and its like, closest, setInterval, classList, querySelector | ES2015, generators, async, object spread, ES2018 regex, `?.` `??`, `??=`, class fields | `**`, async generators, BigInt |
+
 ## The eight
 
 Chosen so that each step adds something, the tasks are ones a reader would really
@@ -156,6 +189,19 @@ do, and everyday kinds of site are there (**E**). Three are already on milestone
 | Wikipedia | jQuery and a loader that keeps scripts as text | `localStorage`, `new Function`; async generators |
 | crates.io | blank without scripts, a real app, 53 modules | `Proxy`, `WeakMap`, `AbortController`, `<template>`; class fields, `import()` |
 | MDN | web components and a dialog | shadow DOM, constructed style sheets, `<dialog>`, ranges |
+
+The table names the main additions. All 34 groups of page features the eight need:
+`URL`, `URLSearchParams`, `innerHTML`, `querySelector`, `classList`, `dataset`,
+`closest` and `matches`, `append` and its like, `cloneNode` and `importNode`,
+fragments, `<template>`, `createHTMLDocument`, tree walkers, ranges and selection,
+`<dialog>`, custom elements, shadow DOM, constructed style sheets, sizes and places
+of boxes, `getComputedStyle`, `matchMedia`, `requestAnimationFrame`,
+`queueMicrotask`, `performance.now`, `history.pushState` and `replaceState`,
+`localStorage`, `fetch`, XHR, `AbortController`, text encoding, `crypto` random
+numbers, `eval` and `new Function`, `Proxy`, `WeakMap` and `WeakSet`. Their syntax:
+ES2015, async functions, generators, async generators, object spread, `**`, regular
+expressions of ES2018, `?.` and `??`, `??=` and its like, class fields and private
+names, modules, `import()` (**M**).
 
 In reserve, in this order: Python docs, arXiv abstracts, WebAIM, pkg.go.dev,
 DevDocs, caniuse.com. Each needs little or nothing beyond the eight. Goals for
@@ -214,6 +260,9 @@ four of the 24 need a parser that accepts it.
 - **"Needed" is one set that suffices, not the only one.** Groups were removed in a fixed order. Where a site can use either of two features, the one tried later counts as needed.
 - **A feature was removed whole.** A site that only checks that a name exists counts as needing it, though an empty stand-in might do.
 - **Words, not looks.** The screens were compared by their words, and then by eye for the 24 candidates. Desmos kept its loading picture over the calculator, so `IntersectionObserver` was added by hand. Differences in looks that remain and were not counted: the search field of GOV.UK loses its styling, time.gov its drawn clock face (canvas), and the Rust standard library its dark theme.
+- **Servers were not tested.** The recording answers every request by its address, whatever cookies or headers it carries. So "cookies not needed" is about `document.cookie` only; whether a server wants its cookies or a token back was not seen.
+- **Some needs hold only in combination:** box sizes on WebAIM, `<dialog>` on pkg.go.dev, `localStorage` on DevDocs, the navigation API on Our World in Data, workers and `Blob` on Desmos. Taken away alone, they were not missed.
+- **Up to 12 browsers ran at once** while features were taken away, so a slow run could look like a need. For the eight, every need was therefore tried once more, one browser at a time, and all held.
 - **Workers are not seen inside**, nor calls made through `call`, `apply` and `bind`; those on `location` come from the syntax.
 - **Advertising and statistics scripts** mostly failed to load in the recordings, so their needs are not counted.
 - **Headless Edge, not WebView2.** Both use Chromium; the difference was not measured.
