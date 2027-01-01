@@ -31,3 +31,5 @@ Amended on 2026-12-23 (#220): an address on the public internet can still be in 
 - A site's own content rules (Content Security Policy) are not applied in milestone 2. An injected picture or style may load where other browsers block it, and a page may look slightly different.
 - A page process that was taken over can send out what it holds, by putting it in the address of a picture. This is accepted: it holds one site's page and files, without cookies or sign-ins, though some pages are readable only from where the person is, such as journals on a university network.
 - Scripts or cookies would reopen this record, because both have rules that follow the registrable domain.
+
+Amended on 2026-12-31 (#301): Windows' decision about a certificate no longer stands alone. The certificate also has to list the site itself, a name among its names and a number among its numbers, which Windows does not insist on and public issuers have to do. A certificate whose check is still going on when the time for an answer is over counts as a bad one.

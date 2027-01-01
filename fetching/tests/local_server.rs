@@ -1272,28 +1272,51 @@ fn a_connection_the_server_has_finished_is_not_kept() {
 /// section 6.1).
 #[test]
 fn a_connection_is_closed_after_an_answer_with_a_length_and_chunks() {
-    for head in [
-        "200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked",
-        "200 OK\r\nTransfer-Encoding: gzip, chunked\r\nContent-Length: 6",
+    const CHUNKS: &str = "1\r\nx\r\n0\r\n\r\n";
+    let bad = Err(Failure::BadAnswer);
+    for (head, contents, expected) in [
+        (
+            "1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked",
+            CHUNKS,
+            Ok("x"),
+        ),
+        (
+            "1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\nContent-Length: 6",
+            CHUNKS,
+            Ok("x"),
+        ),
         // Without contents, whatever it says.
-        "204 No Content\r\nContent-Length: 1\r\nTransfer-Encoding: chunked",
+        (
+            "1.1 204 No Content\r\nContent-Length: 1\r\nTransfer-Encoding: chunked",
+            "",
+            Ok(""),
+        ),
+        // There were no chunks yet.
+        (
+            "1.0 204 No Content\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked",
+            "",
+            bad,
+        ),
+        (
+            "1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\nTransfer-Encoding: chunked",
+            "",
+            bad,
+        ),
     ] {
-        let contents = if head.starts_with("204") {
-            ""
-        } else {
-            "1\r\nx\r\n0\r\n\r\n"
-        };
-        let sent = format!("HTTP/1.1 {head}\r\nContent-Type: text/html\r\n\r\n{contents}");
-        let internet = Internet::answering(&[SERVER], move |_| Reply::Send(sent.clone().into()));
+        let sent = format!("HTTP/{head}\r\nContent-Type: text/html\r\n\r\n{contents}");
+        let mut internet =
+            Internet::answering(&[SERVER], move |_| Reply::Send(sent.clone().into()));
+        // So it is not closed for being old.
+        internet.patience.unused = 10 * LONG;
         let fetcher = internet.fetcher();
         for _ in 0..2 {
             let answer = fetcher.fetch(&request(NAME), &Cancel::default());
-            let expected: &[u8] = if contents.is_empty() { b"" } else { b"x" };
-            assert_eq!(whole(answer.unwrap().1), expected, "{head}");
+            let contents = answer.map(|(_, contents)| whole(contents));
+            assert_eq!(contents, expected.map(|x| x.as_bytes().to_vec()), "{head}");
         }
         assert_eq!(connections_and_requests(&internet), (2, 2), "{head}");
-        // At once, and not when it was unused for long.
-        wait_for_ends(&internet, 1);
+        // At once, but without contents only when the next request comes.
+        wait_for_ends(&internet, if contents.is_empty() { 1 } else { 2 });
     }
 }
 
@@ -1462,6 +1485,14 @@ fn hasty() -> Patience {
     }
 }
 
+/// Time enough to connect and check a certificate on a busy machine.
+fn less_hasty() -> Patience {
+    Patience {
+        answer: Duration::from_secs(3),
+        ..Patience::default()
+    }
+}
+
 #[test]
 fn a_server_that_does_not_answer_in_time() {
     const START: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n";
@@ -1475,14 +1506,19 @@ fn a_server_that_does_not_answer_in_time() {
         wait: SHORT / 30,
         times: usize::MAX,
     };
-    for reply in [nothing, half_of_its_headers, only_hints] {
+    let fails = |reply: fn() -> Reply| {
         let mut internet = Internet::answering(&[SERVER], move |_| reply());
-        internet.patience = hasty();
+        internet.patience = less_hasty();
         let opened = internet.open("https://page.example/", Load::Open);
         assert_eq!(opened, Err(Reason::Failed(Failure::NoAnswer)));
         // Asking again would take as long again, so only the person can.
         assert!(internet.server.requests().len() <= 1);
-    }
+    };
+    thread::scope(|scope| {
+        for reply in [nothing, half_of_its_headers, only_hints] {
+            scope.spawn(move || fails(reply));
+        }
+    });
 }
 
 #[test]
@@ -1499,22 +1535,18 @@ fn connecting_has_to_be_in_time_as_well() {
 fn a_certificate_that_is_not_checked_in_time_counts_as_bad() {
     let other = Failure::Certificate(CertificateProblem::Other);
     let issuer = Issuer::new();
-    let slow = |name: &str| {
+    let fails = |name: &str| {
         let server = Server::start(issuer.issue(name, Dates::Now), &[&TLS13], |_| page("x"));
         let mut internet = Internet::new(server, &issuer, |_| vec![SERVER]);
-        internet.patience = hasty();
-        internet.slow_check = 3 * SHORT;
-        internet
-    };
-    for name in [NAME, "other.example"] {
-        let opened = slow(name).open("https://page.example/", Load::Open);
+        internet.patience = less_hasty();
+        internet.slow_check = LONG;
+        let opened = internet.open("https://page.example/", Load::Open);
         assert_eq!(opened, Err(Reason::Failed(other)), "{name}");
-    }
-    // Once it was found to be good, only the server is late.
-    let mut internet = Internet::answering(&[SERVER], |_| Reply::Stall(Vec::new()));
-    internet.patience = hasty();
-    let opened = internet.open("https://page.example/", Load::Open);
-    assert_eq!(opened, Err(Reason::Failed(Failure::NoAnswer)));
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| fails(NAME));
+        scope.spawn(|| fails("other.example"));
+    });
 }
 
 #[test]

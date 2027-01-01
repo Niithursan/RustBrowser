@@ -168,7 +168,8 @@ sets no limit on contents; the rules stop taking them (`request-rules/src/loader
 
 - Our name lookup. `ureq` hands the time that is left to whoever looks names up, and ours
   asks the system, which knows no limit.
-- The certificate check. It runs between two reads of the connection, and only those are
+- The certificate check, after which a time that ran out meanwhile is a problem with the
+  certificate and not `NoAnswer`. It runs between two reads of the connection, and only those are
   timed. Four issuer addresses where nothing answered held a request for 15 seconds.
 - The limit for connecting starts again for the encryption after it, so both together can
   take twice as long.

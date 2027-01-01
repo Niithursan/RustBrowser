@@ -203,11 +203,11 @@ fn ask(agent: &ureq::Agent, request: http::Request<()>, cancel: Cancel) -> Answe
     if head.version == Version::HTTP_10 && head.headers.contains_key(TRANSFER_ENCODING) {
         return Err(Failure::BadAnswer);
     }
-    // The chunks count, but somebody in between may have gone by the length and then see
-    // another answer start elsewhere (RFC 9112, section 6.1).
-    if head.headers.contains_key(TRANSFER_ENCODING) && head.headers.contains_key(CONTENT_LENGTH) {
-        cancel.is_last_of_connection();
-    }
+    // With chunks and a length, somebody in between may have gone by the other one, and then
+    // sees another answer start elsewhere (RFC 9112, section 6.1).
+    let has_two_ends =
+        head.headers.contains_key(TRANSFER_ENCODING) && head.headers.contains_key(CONTENT_LENGTH);
+    cancel.allow_reuse(!has_two_ends);
     let headers = head.headers.iter();
     let answer = Answer {
         status: head.status.as_u16(),

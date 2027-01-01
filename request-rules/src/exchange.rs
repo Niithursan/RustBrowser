@@ -48,7 +48,8 @@ pub enum Failure {
     /// The server could not be reached.
     NoConnection,
     /// No answer had started in time. That counts from the first moment, so from looking
-    /// up the name and connecting too.
+    /// up the name and connecting too. If the time ran out while the certificate was
+    /// checked, it is [`CertificateProblem::Other`].
     NoAnswer,
     /// The server could not show that it is the one asked for.
     Certificate(CertificateProblem),
@@ -77,10 +78,11 @@ pub enum Failure {
 pub enum CertificateProblem {
     /// Today is not within its dates.
     Expired,
-    /// It belongs to another server.
+    /// It does not list the server, or has no list.
     WrongName,
     /// Nobody this computer trusts has issued it.
     UnknownIssuer,
     Revoked,
+    /// Any other, and that it could not be checked, or not in time.
     Other,
 }

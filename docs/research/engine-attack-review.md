@@ -117,7 +117,7 @@ To see a fixed one fail, put its test on `c52f21a`. The lockdown is LPAC unless
 | 60,000 odd addresses: strange numbers, IPv6 forms, invisible characters, logins, ports; typed, as a picture and as a redirect | Only public addresses on port 443, at most one lookup, clean requests |
 | Our list of private ranges against a second one made from the IANA registries | The same, or stricter |
 | A name that changes its address after it was judged; mixed answers; more than 20 redirects | Held |
-| Bad certificates: wrong name or purpose, expired, limits of the issuer, an issuer that may not be one | Refused with nothing sent, apart from the two kinds in #301 |
+| Bad certificates: wrong name or purpose, expired, limits of the issuer, an issuer that may not be one | Refused with nothing sent, apart from the two kinds in #301 (fixed since) |
 | 29 malformed answers, whole and cut, each with a second request after it; answers nobody asked for | Never a wrong second answer |
 
 **Readers of hostile bytes** (HTML, CSS, PNG, JPEG, GIF, text encodings, gzip, `data:`): no

@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use ureq::unversioned::transport::ShutdownHandle;
 
 /// Ends the one request it is given to, whatever that is doing. Whoever waits for its
-/// answer or its contents then gets [`Failure::Ended`] at once.
+/// answer or its contents then gets [`Failure::Ended`] at once. The parts of this library
+/// that work on the request also leave here what the others have to know.
 #[derive(Clone, Debug, Default)]
 pub struct Cancel(Arc<Mutex<State>>);
 
@@ -21,8 +22,8 @@ struct State {
     connection: Option<Weak<dyn ShutdownHandle>>,
     /// Its server's certificate is being checked, or was not found to be good.
     certificate_in_doubt: bool,
-    /// No other request may use its connection.
-    last_of_connection: bool,
+    /// Whether another request may use its connection, once its answer was looked at.
+    allows_reuse: Option<bool>,
 }
 
 impl Cancel {
@@ -71,8 +72,9 @@ impl Cancel {
         self.state().connection = None;
     }
 
-    pub(crate) fn doubts_certificate(&self, doubts: bool) {
-        self.state().certificate_in_doubt = doubts;
+    /// Whether its server's certificate may be a bad one.
+    pub(crate) fn doubt_certificate(&self, doubt: bool) {
+        self.state().certificate_in_doubt = doubt;
     }
 
     /// Why there was no answer in time.
@@ -85,13 +87,14 @@ impl Cancel {
         }
     }
 
-    /// Its connection is not kept for another request.
-    pub(crate) fn is_last_of_connection(&self) {
-        self.state().last_of_connection = true;
+    /// Says whether another request may use its connection.
+    pub(crate) fn allow_reuse(&self, allow: bool) {
+        self.state().allows_reuse = Some(allow);
     }
 
-    pub(crate) fn keeps_connection(&self) -> bool {
-        !self.state().last_of_connection
+    /// `None` until its answer was looked at, and for one that was refused.
+    pub(crate) fn allows_reuse(&self) -> Option<bool> {
+        self.state().allows_reuse
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
