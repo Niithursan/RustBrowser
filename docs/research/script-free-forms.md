@@ -32,9 +32,9 @@ table says otherwise.
 | GOV.UK | Front page, [holiday calculator](https://www.gov.uk/calculate-your-holiday-entitlement/y), [news filter](https://www.gov.uk/search/news-and-communications) (M) | Search field; radio buttons; on the filter page lists, text fields and a great many tick boxes | `GET`, same site. An answer leads by a redirect to an address such as `/y/regular` ([source](https://github.com/alphagov/smart-answers/blob/56eaa60/app/controllers/smart_answers_controller.rb)) (S) | None | Accepted. No CAPTCHA seen |
 | DuckDuckGo HTML | [`html.duckduckgo.com/html/`](https://html.duckduckgo.com/html/), one search by `GET` (M) | Text field, button, two lists (region and time) | The form uses `POST`, same site; the same search by `GET` worked. "Next" is a `POST` form with 9 hidden fields | None. One long hidden value for the next page | Accepted, no check on one search. No script on the page |
 | Debian Packages | [Search page](https://packages.debian.org/index), one result page (M) | Text, radio buttons, a tick box, lists, `reset` | `GET`, same site | None | Accepted |
-| Wikipedia, search only | Main page (M). The search itself is closed to robots | Search field, a hidden field, a button without a name | `GET` to `/w/index.php`, same site | 7 cookies on the first page, 3 of them with `Domain=.wikipedia.org`, one with `SameSite=None` | Accepted |
+| Wikipedia, search only | Main page (M). The search itself is closed to robots | Search field, a hidden field, a button without a name | `GET` to `/w/index.php`, same site | 6 cookies on the first page, 3 of them with `Domain=.wikipedia.org`, 2 with `SameSite=None` | Accepted |
 | Hacker News | Front page, an item page (M). `/login` is closed to robots: **not seen** | Item page: text area, button, hidden `parent`, `goto`, `hmac` | Comment by `POST`, same site. The search field leads to `hn.algolia.com`, which says it needs scripts (M) | None while signed out. `Referrer-Policy: origin` | Accepted. The moderator wrote that [logins sometimes get a CAPTCHA](https://news.ycombinator.com/item?id=34313452) while the site is under attack (S, 2023) |
-| LWN | [`/Login/`](https://lwn.net/Login/) (M). `/Search` is closed to robots | `uname`, `pword`, hidden `target`, a named button. Also in the head of every page | `POST`, same site | None, and no token in the form | Accepted. No CAPTCHA on the page |
+| LWN | [`/Login/`](https://lwn.net/Login/) (M). `/Search` is closed to robots | `uname`, `pword`, hidden `target`, a named button. Also in the head of the front page (saved copy) | `POST`, same site | None, and no token in the form | Accepted. No CAPTCHA on the page |
 | Arch Linux forums | [Sign-in](https://bbs.archlinux.org/login.php), index, one forum (M) | Text, password, tick box, 3 hidden fields, a named button; a "Jump to" list with groups | `POST`, same site. The list uses `GET` | None on opening. Token in the form, made from the visitor's network address ([FluxBB source](https://github.com/fluxbb/fluxbb/blob/5a2f95a/include/functions.php)) (S) | Accepted. No CAPTCHA on sign-in |
 | SourceHut | [`meta.sr.ht/login`](https://meta.sr.ht/login), `/register` (M) | Text and password, both `required`, 2 hidden fields, a button. Registering has two buttons with the same name and different values | `POST`, same site | `session`, `HttpOnly`, `Path=/`, **without** `Secure` or `SameSite`; token of 128 letters in the form | Accepted. No script on the page |
 | SQLite forum (spare) | [Sign-in](https://sqlite.org/forum/login), forum page (M) | Text, password, tick box, 3 named buttons, hidden fields | `POST`, same site | None on opening. Posting needs the token **and** `Referer` ([Fossil source](https://github.com/drhsqlite/fossil-mirror/blob/9ede6c2/src/cgi.c)) (S) | Accepted. Anonymous visitors copy a code drawn with letters, a CAPTCHA that needs neither pictures nor scripts |
@@ -55,7 +55,7 @@ table says otherwise.
 | WordPress.org | The form loads reCAPTCHA (M) |
 | Neocities | Plain form (M), but a CAPTCHA after failures and a code sent by email each time ([source](https://github.com/neocities/neocities/blob/90478bc/app/signin.rb)) (S) |
 | The Old Reader, Feedbin, NewsBlur, Mastodon | Plain sign-in forms (M), but what comes after is built with scripts (E) |
-| Lobsters | `robots.txt` closes everything to unknown robots: not seen. The [source](https://github.com/lobsters/lobsters/tree/063b69d) has a plain form and a `SameSite=Lax` cookie (S), but an account needs an invitation |
+| Lobsters | `robots.txt` closes everything to unknown robots: not seen. The [source](https://github.com/lobsters/lobsters/tree/063b69d) has a plain form and a `SameSite=Lax` cookie (S), but by general knowledge an account needs an invitation (E) |
 | Marginalia, Wiby, Mojeek | Search by `GET` in plain HTML (M). Good spares for DuckDuckGo. Marginalia's style sheet leans on `:has()` and `:checked` |
 | weather.gov, RFC Editor | Search goes to another host (`search.usa.gov`, `forecast.weather.gov`), or to an interface for programs (M) |
 
@@ -115,7 +115,8 @@ pass.
 
 Sending these headers is not pretending to be another browser: they say what
 really happened. A wrong value would weaken the sites' protection, so the
-browser has to write them, never the page process (E).
+browser has to write them, never the page process (E). Today `SECURITY.md` promises "no
+referring page" and "no cookies", so that row of its threat list has to change too.
 
 ### Cookies
 
@@ -170,7 +171,7 @@ a CAPTCHA on a bad day. Wikipedia adds little beyond GOV.UK.
 
 ## How it was done
 
-- Each host's `robots.txt` was read first and followed for that name, with at least 5 seconds between requests to one host and more where it asks for it (Hacker News 30, arXiv 15). Only `GET` was used. The searches sent were "rust language" or "curl" at DuckDuckGo, Debian and Wiby, and one question to Hacker News's public search interface. No form was sent otherwise, no account made and nothing signed in.
+- Each host's `robots.txt` was read first and followed for that name, with at least 5 seconds between requests to one host and more where it asks for it (Hacker News 30, arXiv 15). Only `GET` was used. The searches sent were "rust language", "rust" or "curl" at DuckDuckGo, Debian, Wiby and Hacker News's search page, and one question to Hacker News's public search interface. No form was sent otherwise, no account made and nothing signed in.
 - LWN's `robots.txt` closes the site to several AI crawlers by name, and SourceHut's asks that nothing there feed a machine learning model. This look was a single visit for a person's question under another name, but it was made with an AI agent. After these lines were noticed no further page of either was fetched: one page had been read at LWN and four at SourceHut.
 - Source code was read from public GitHub repositories at the commits in the links. Standards were read at their own addresses the same day.
 - Fetched pages are not in the repository.
