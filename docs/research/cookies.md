@@ -5,12 +5,12 @@ Research for issue #360, read and measured on 2027-01-01. Everything under "Opti
 ## Short answer
 
 1. **The standard in force is [RFC 10025][rfc] (December 2026).** It replaced RFC 6265. Its "draft 6265bis" rules are now the rules: `SameSite`, name prefixes, a longest life of 400 days, and limits on size.
-2. **Chromium and Firefox keep page processes away from cookies.** They attach the `Cookie` header outside the page process, and remove `Set-Cookie` before the answer reaches it. Scripts get only cookies without `HttpOnly`. For us that place is the **browser process**: it already writes every request and reads every answer. The network process sees cookies only as they pass through. The page process never sees one, not even in milestone 3's forms.
-3. **"Only the site in the address field has cookies" does not stop forged forms.** It stops forged pictures, frames and scripts. A form on `evil.example` that posts to `bank.example` opens the bank in the address field, so the bank's cookies would go along. Three things protect: `SameSite` (with a missing one treated as `Lax`), the `Origin` header on every `POST`, and `Sec-Fetch-Site`. We need all three before the gate for cookies and form data opens.
-4. **Cookies need the public suffix list, which decision record 0010 left out.** It is needed three times: to refuse `Domain=co.uk`, to say what "same site" means for `SameSite`, and for `Sec-Fetch-Site: same-site`. The list can stay out of everything else: a page process still belongs to one exact origin.
+2. **Chromium and Firefox keep page processes away from cookies.** They attach the `Cookie` header outside the page process, and remove `Set-Cookie` before the answer reaches it. Scripts get only cookies without `HttpOnly`. For us we propose the **browser process** (proposal 1): it already writes every request and reads every answer. The network process sees cookies only as they pass through. The page process never sees one, not even in milestone 3's forms.
+3. **"Only the site in the address field has cookies" does not stop forged forms.** It stops forged pictures, frames and scripts. A form on `evil.example` that posts to `bank.example` opens the bank in the address field, so the bank's cookies would go along. Three things protect: `SameSite` (with a missing one treated as `Lax`), the `Origin` header on every `POST`, and `Sec-Fetch-Site`. We propose to have all three before the gate for cookies and form data opens (proposals 6, 7 and 13).
+4. **Cookies need the public suffix list, which decision record 0010 left out.** It is needed three times: to refuse `Domain=co.uk`, to say what "same site" means for `SameSite`, and for `Sec-Fetch-Site: same-site`. The list can stay out of everything else: a page process still belongs to one exact origin (proposals 4 and 5).
 5. **`Domain` cookies are common.** Of the 30 public pages asked on the day, 11 set one, GitHub, Wikipedia, Reddit, Stack Overflow and Dropbox among them.
-6. **No library does what we need.** `cookie_store`, the usual one, follows the old standard and has no limits and no `SameSite` rule. We should write our own jar, as a small package without network, files or `unsafe`.
-7. **On disk: one file, encrypted as a whole with DPAPI**, as the login store does for each password. 600 KB took 32 ms to encrypt.
+6. **No library does what we need.** `cookie_store`, the usual one, follows the old standard and has no limits and no `SameSite` rule. We propose our own jar, as a small package without network, files or `unsafe` (proposal 12).
+7. **On disk we propose one file, encrypted as a whole with DPAPI** (proposal 10). The login store already uses DPAPI for each password. 600 KB took 32 ms to encrypt.
 
 ## 1. The standard
 
@@ -49,7 +49,7 @@ Two more prefixes, `__Http-` and `__Host-Http-`, also demand `HttpOnly`. They ar
 | In all | 3,300, cut to 3,000. Those used in the last 30 days stay as long as possible | 3,000 |
 | Longest life | [400 days][cr-life] | [400 days][fx-life] |
 | Missing `SameSite` | `Lax`, but a cookie [at most 2 minutes old][cr-2min] also goes with a cross-site `POST` | [No protection][fx-lax]: the switch for `Lax` is off |
-| Redirects through another site | [Ignored][cr-chain] for `SameSite` | Counted: [`Strict` cookies are withheld][fx-foreign] |
+| Redirects through another site | [Ignored][cr-chain] for `SameSite` | Counted: [one makes the request cross-site][fx-foreign], so `Strict` cookies stay behind |
 | Third-party cookies | Not studied here; the map rules them out | [Kept apart by top site][fx-behaviour] |
 | On disk | SQLite. Values encrypted, names and hosts readable. Written [every 30 s or 512 changes][cr-flush] | SQLite, [values as plain text][fx-plain] |
 | Public suffix list | Built in, [both parts][cr-private] | Built in |
@@ -103,6 +103,8 @@ A page process that was taken over can claim anything, so the browser must decid
 | "Open in own engine" on a page of the system engine, a link handed over by another program | Another site*. The price is small: only `Strict` cookies stay behind |
 
 ## 4. `Domain` cookies and a site that is one exact origin
+
+The ticket asks how `a.example` and `b.example` may share a cookie. Two hosts can do so only below one registrable domain, so this reads them as `a.example.com` and `b.example.com`.
 
 **Two boundaries, not one.** Decision record 0010 says which *process* may hold which page. A cookie's scope says which *requests* carry it. They can differ without harm, because the cookie never enters the process. `a.example.com` and `b.example.com` may share a cookie while their pages stay in separate processes with separate connections and kept files. When scripts come, `document.cookie` will have to hand a shared cookie (without `HttpOnly`) to both.
 
@@ -212,7 +214,7 @@ Each proposal is for the owner to decide.
 
 **6. A missing `SameSite`.**
 (a) `Lax`. (b) `Lax` with Chromium's 2 minutes for `POST`. (c) No protection, as in Firefox.
-**Proposal: (a).** RFC 10025 calls the exception [temporary][r886]. If a site on the new list fails without it, that is the time to add it.
+**Proposal: (a).** RFC 10025 calls the exception [temporary][r886]. If a site on the new list fails without it, that is the time to add it. Redirects through another site would not count against a request that the site itself started, as RFC 10025 and Chromium have it. Firefox is stricter.
 
 **7. `Origin` and `Sec-Fetch-*`.**
 **Proposal:** `Origin` on every `POST`, and the four `Sec-Fetch-*` headers on every request, pages and files alike. Both come in the same change as the first form that can be sent. A browser that sends forms without them is easier to attack than any other.
@@ -241,6 +243,8 @@ Our tabs come back at every start, but cookies without an expiry date do not. Pe
 ## Not proven
 
 - No sign-in was tried anywhere. What breaks without `Domain` cookies is inferred from answers before signing in and from Wikimedia's configuration.
+- The 30 pages were asked by a command-line program with a generic name. They may send a browser other cookies.
+- That Chromium and Firefox bring session cookies back with restored tabs has no source here.
 - How many sites rely on the 2-minute exception is unknown. Chromium's and Firefox's different defaults both work in practice.
 - Firefox's and Chromium's settings are the defaults in source. Either can be changed from afar for a share of people.
 - Safari was not studied.
@@ -294,7 +298,7 @@ Our tabs come back at every start, but cookies without an expiry date do not. Pe
 [fx-limits]: https://github.com/mozilla-firefox/firefox/blob/d64069d9fc787342aee7c5169def12ac2adaeaf2/netwerk/cookie/CookieCommons.h#L54-L61
 [fx-life]: https://github.com/mozilla-firefox/firefox/blob/d64069d9fc787342aee7c5169def12ac2adaeaf2/modules/libpref/init/StaticPrefList.yaml#L15312-L15315
 [fx-lax]: https://github.com/mozilla-firefox/firefox/blob/d64069d9fc787342aee7c5169def12ac2adaeaf2/modules/libpref/init/StaticPrefList.yaml#L15411-L15414
-[fx-foreign]: https://github.com/mozilla-firefox/firefox/blob/d64069d9fc787342aee7c5169def12ac2adaeaf2/netwerk/cookie/CookieService.cpp#L142-L188
+[fx-foreign]: https://github.com/mozilla-firefox/firefox/blob/d64069d9fc787342aee7c5169def12ac2adaeaf2/netwerk/cookie/CookieCommons.cpp#L702-L727
 [fx-behaviour]: https://github.com/mozilla-firefox/firefox/blob/d64069d9fc787342aee7c5169def12ac2adaeaf2/browser/app/profile/firefox.js#L2888
 [fx-plain]: https://github.com/mozilla-firefox/firefox/blob/d64069d9fc787342aee7c5169def12ac2adaeaf2/netwerk/cookie/CookiePersistentStorage.cpp#L2274-L2290
 [fetch-origin]: https://github.com/whatwg/fetch/blob/a6bf6049c21a475a4eb11e747021201174f1d683/fetch.bs#L3700-L3750
