@@ -44,10 +44,10 @@ map settled have consequences that should be written down. See "Settled decision
 
 | Threat | What browsers do | What our code already stops | What is left | Options |
 | --- | --- | --- | --- | --- |
-| **1. Bugs in the interpreter** and in the `unsafe` code of its libraries | Sandbox; V8 puts its own heap in a second sandbox; some processes may not make code | `unsafe` is forbidden in the engine (`engine/Cargo.toml:41`) and the page program (`page/Cargo.toml:37`); no code can be made while running (`page-bridge/src/windows.rs:138`); lockdown read back before the process runs (`:1320`, `:1097`) | Logic errors (wrong origin, wrong object), panics, endless recursion; `unsafe` inside libraries and the standard library, now reached with values a script chooses | No `unsafe` of our own; few libraries behind script values; public tests and long fuzzing; a panic ends the page, never goes on with half a state |
+| **1. Bugs in the interpreter** and in the `unsafe` code of its libraries | Sandbox; V8 puts its own heap in a second sandbox; some processes may not make code | `unsafe` is forbidden in the engine (`engine/Cargo.toml:41`) and the page program (`page/Cargo.toml:37`), and allowed only in the Windows part of `page-bridge` that they use; no code can be made while running (`page-bridge/src/windows.rs:138`); lockdown read back before the process runs (`:1320`, `:1097`) | Logic errors (wrong origin, wrong object), panics, endless recursion; `unsafe` inside libraries and the standard library, now reached with values a script chooses | No `unsafe` of our own; few libraries behind script values; public tests and long fuzzing; a panic ends the page, never goes on with half a state |
 | **2. Speculative execution and timing** inside one process | Separate processes for sites; no full fix in software | One exact site for each process (`src/own_tab.rs:479`, decision record 0010); files of others are asked for without cookies (`request-rules/src/question.rs:55`), and kept back when their server says so (`:213`) | Everything in the process counts as readable by the site | Keep secrets out; ask Windows for two more protections against other processes |
 | **3. Precise clocks and shared memory** | Coarse clocks; shared memory only for isolated pages | No scripts, so no clock | Any clock can be amplified | No shared memory, workers or WebAssembly; a coarse clock as a second line only |
-| **4. Cross-site requests and reading the answers** | Same-origin policy, CORS, response blocking outside the page process | Browser writes every header (`request-rules/src/question.rs:55`); only HTML, CSS and pictures pass (`:134`, `request-rules/src/first_bytes.rs:4`); reasons for a missing file are not told (`page-bridge/src/message.rs:293`) | CORS, preflights, scripts as a kind of file; the final address of a style sheet is told to the page process (`message.rs:288`) | Judge CORS in the request rules; never hand over an answer that the page may not read |
+| **4. Cross-site requests and reading the answers** | Same-origin policy, CORS, response blocking outside the page process | Browser writes every header (`request-rules/src/question.rs:55`); only HTML, CSS and pictures pass (`:134`, `request-rules/src/first_bytes.rs:4`); reasons for a missing file are not told (`page-bridge/src/message.rs:293`) | CORS, preflights, scripts as a kind of file; the final address of a style sheet is told to the page process (`page-bridge/src/message.rs:288`) | Judge CORS in the request rules; never hand over an answer that the page may not read |
 | **5. Requests that change something** (forged forms) | `SameSite` cookies, `Origin` header | No cookies, no forms; a link needs a click the browser counted (`page-bridge/src/session.rs:531`, `:965`) | A move to another site is the one request across sites that carries that site's cookies | `SameSite` and `Origin` from what the browser knows; no silent moves to other sites |
 | **6. Home network and DNS rebinding** | New permission prompt for local addresses | Names, numbers and ports refused before a lookup (`request-rules/src/lib.rs:128`, `:144`); each address found is judged and is the one connected to (`fetching/src/connect.rs:112`, `request-rules/src/public.rs:56`, `:68`) | The router's public IPv4 address and divided networks (accepted risks) can be tried again and again, and timed | Same rules for every new kind of request; one vague failure; a limit on failed servers |
 | **7. Other companies' scripts with the page's rights** | CSP, checksums, muted errors | No scripts | CSP is ignored (decision record 0010) | CSP and checksums before the gate; per-site switch |
@@ -92,7 +92,9 @@ Chromium does that only in some of its page processes, those for which scripts a
   it; an interpreter, its reader and its regular expressions need a counted depth too.
 
 Chromium's own rule is to have at most two of these three: input nobody trusts, an unsafe language,
-high rights ([rule of two][cr-rule2]). Our page process has the first only.
+high rights ([rule of two][cr-rule2]). Our page process has the first, and of the second only the
+libraries and the small Windows part of `page-bridge`, which also gives out the memory that scripts
+will ask for.
 
 **Options.** (a) The engine crate goes on forbidding `unsafe`, scripts included: recommended, and
 #361 should count what that costs. (b) If speed needs `unsafe`, keep it in one small crate with its
@@ -144,7 +146,7 @@ pictures and soon scripts.
 | Answers of other sites that the page may not read | Browser; the page process hears "failed" or "arrived" |
 | Addresses a request was redirected through, and the final address where the page may not know it | Browser |
 | Other tabs' addresses and titles, history, what the person typed in the address field | Browser, as today |
-| Anything that names the person or their computer | Nowhere in the process: to be checked before the gate, in everything a process gets when it starts as well as in messages |
+| Anything that names the person or their computer | Nowhere in the process: to be checked before the gate |
 
 **Attacks on other processes.** Chromium leaves these to processors and Windows, but asks Windows
 for what it offers ([Chromium][cr-side]). For its sandboxed processes it turns on limits on how
@@ -187,7 +189,7 @@ outside the page process, as well as blocking answers of a kind that could not b
 
 **What we have.** The browser writes the whole request (`request-rules/src/question.rs:55`). A page
 process only names an address and one of two purposes (`request-rules/src/lib.rs:86`). Answers pass
-only as HTML, CSS or a picture with the right first bytes (`question.rs:134`). That is a list of
+only as HTML, CSS or a picture with the right first bytes (`request-rules/src/question.rs:134`). That is a list of
 what may pass, where others have a list of what may not.
 
 **What has to be added, as options for #381:**
