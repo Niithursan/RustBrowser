@@ -1261,6 +1261,13 @@ mod tests {
         }
     }
 
+    /// `begin_clear` closes every other normal window on both systems.
+    #[test]
+    fn clearing_says_that_other_windows_close() {
+        assert!(!HTML.contains("other windows stay open"));
+        assert_eq!(HTML.matches("other normal windows").count(), 2);
+    }
+
     /// Both imports live in Settings > Import from another browser, with steps
     /// for exporting from each browser, and ask the browser to choose the file.
     #[test]
