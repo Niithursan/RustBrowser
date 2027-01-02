@@ -903,8 +903,8 @@ denied until restart. Keep the Runtime updated if startup security checks fail.
 ## Clear browsing data
 
 Select categories in **Settings → Clear browsing data**, then confirm. The browser prepares a
-blank view and closes other tabs before clearing, so active pages cannot immediately
-repopulate the old data. Finish or cancel downloads first. Clearing history covers
+blank view and closes every other tab and, from a normal window, the profile's other
+normal windows before clearing, so active pages cannot immediately repopulate the old data. Finish or cancel downloads first. Clearing history covers
 the active library and engine history; cookies include site storage; cache includes
 disk cache and Cache Storage. Engine results are reported only after its callback.
 
