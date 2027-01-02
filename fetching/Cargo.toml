@@ -12,7 +12,7 @@ request-rules = { path = "../request-rules" }
 # `ureq`: the part of it through which we look up names and connect may change in
 # any minor one. Without its default features it neither unpacks contents nor
 # brings TLS settings and trusted certificates of its own.
-ureq = { version = "=3.6.0", default-features = false }
+ureq = { version = "=3.6.1", default-features = false }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 
