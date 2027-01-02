@@ -116,6 +116,10 @@ _Avoid_: Test case, scenario, user story
 The memory a tab may use to show one of the sites on the reading list. Going over it fails our tests; it never closes a page.
 _Avoid_: Memory limit, hard limit (the point where the browser ends the page)
 
+**Memory estimate**:
+The **own engine**'s own count of what a page takes. Near its limit the page gets no more, long before the **hard limit** would end it.
+_Avoid_: Memory budget, hard limit, heap size
+
 **Hard limit**:
 The memory at which the browser ends a **page process** or the **network process**, whatever it shows. It is far above any **memory budget** and is reached only by a broken or hostile page.
 _Avoid_: Memory budget, memory cap, ceiling

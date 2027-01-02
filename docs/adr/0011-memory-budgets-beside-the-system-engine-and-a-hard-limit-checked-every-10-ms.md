@@ -8,6 +8,8 @@ The own engine has two memory numbers. A memory budget for each reading-task pag
 
 Amended on 2026-12-22, after the check was built (#204): it stops memory that Windows counts for the page process, and not all memory can be counted. A thread that waits on shared memory keeps it after its handle is closed, and `SharedCommitUsage` then leaves it out: 280 MiB were held at a reading of 6 MiB. Only a page that runs its own machine code can do this, and it cannot use that memory again. We know of no reading without administrator rights that shows it. The memory comes back when the process ends. The low memory rule goes by the same reading, so it can end other pages before such a process. The owner accepted this knowingly on 2026-12-29, for the opening gate (#221).
 
+Amended on 2027-01-01 (#376), before scripts are built: what scripts hold counts toward the memory estimate (see `GLOSSARY.md`), which is then kept all the time and not only while a page is made. Near its limit of 850 MiB, decoded pictures are dropped first, because they can be made again. Then the collector (decision record 0004) finishes a full run, and only then is the script refused more. So a greedy script is stopped long before the hard limit ends the whole page. How much of the estimate scripts may take is still open (#380).
+
 ## Considered Options
 
 - **Compare with the system engine's renderer process alone**: rejected. It leaves out WebView2's GPU process, whose work our page process does itself on the CPU.
