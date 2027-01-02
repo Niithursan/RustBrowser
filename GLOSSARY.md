@@ -41,7 +41,7 @@ The separate, locked-down program in which the own engine runs. Each one serves 
 _Avoid_: Renderer, content process, worker, sandbox (for the program)
 
 **Site**:
-For the own engine, one exact web address origin: `https`, the full host name and the port. `en.wikipedia.org` and `de.wikipedia.org` are two sites. On the reading list and the form list, "site" has its everyday meaning.
+For the own engine, one exact web address origin: `https`, the full host name and the port. `en.wikipedia.org` and `de.wikipedia.org` are two sites. On the reading list, the form list and the script list, "site" has its everyday meaning.
 _Avoid_: Domain, registrable domain, website (for this boundary)
 
 **Related hosts**:
@@ -73,7 +73,7 @@ The public tests the own engine must keep passing. A test joins once it passes a
 _Avoid_: Allow list, expectations, baseline
 
 **Script-free view**:
-How the own engine shows a website before it has JavaScript: any page may open, but its scripts never run. A page that depends on scripts may look broken or empty in it.
+How the own engine shows a website whose scripts do not run, because the own engine has no JavaScript yet or because the person turned that site's scripts off. Any page may open, but one that depends on scripts may look broken or empty in it.
 _Avoid_: Script-free site, reader mode, no-JS mode
 
 **Page before**:
@@ -94,6 +94,14 @@ _Avoid_: Sign-in list, login list, supported sites
 
 **Form task**:
 Something a person does on a form-list site by filling in and sending a form, such as searching, signing in or changing a setting. A site works when every one of its form tasks succeeds.
+_Avoid_: Test case, scenario, user story
+
+**Script list**:
+The real sites on which things that need scripts must work in the own engine, each with its script tasks. It stands beside the reading list and the form list, whose tasks must also succeed with scripts on.
+_Avoid_: JavaScript list, app list, supported sites
+
+**Script task**:
+Something a person does on a script-list site that fails without scripts, such as sorting a table or seeing suggestions while typing. A site works when every one of its script tasks succeeds.
 _Avoid_: Test case, scenario, user story
 
 **Memory budget**:
