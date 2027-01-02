@@ -10,7 +10,7 @@ The browser shows websites through the system engine: WebView2 on Windows and We
 
 - **Embed Servo**: rejected, because the goal is our own engine, not another project's. Servo v0.9.0 also has no sandbox on Windows, declined extension support, and uses a JavaScript engine written in C++. The earlier experiments are in `experiments/servo/`.
 - **Keep only the system engine**: rejected as the long-term goal, because the project would never control its own engine. It remains the daily engine.
-- **Write everything, including encryption, images and fonts**: rejected. Our own encryption would be a security risk, and the others would delay the first visible page. Established Rust libraries are allowed for TLS, image decoding, fonts, web addresses, Unicode text rules and text encodings.
+- **Write everything, including encryption, images and fonts**: rejected. Our own encryption would be a security risk, and the others would delay the first visible page. Established Rust libraries are allowed for TLS, image decoding, fonts, web addresses, Unicode text rules and text encodings. (Amended on 2027-01-01, for #375: also `libm` for the mathematical functions that scripts use, because those of Rust itself can differ between Windows and Linux. Reading JavaScript, regular expressions, big integers and printing numbers stay our own code.)
 
 ## Consequences
 

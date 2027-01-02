@@ -36,6 +36,10 @@ _Avoid_: Rust engine, custom engine, the engine (alone)
 The web engine the browser gets from outside this project to show websites: WebView2 on Windows, WebKitGTK on Linux.
 _Avoid_: Main engine, Edge, the engine (alone)
 
+**Script engine**:
+The part of the **own engine** that reads and runs JavaScript. It knows nothing about pages; the rest of the own engine gives scripts access to the page.
+_Avoid_: JavaScript runtime, VM, interpreter (for the whole), the engine (alone)
+
 **Page process**:
 The separate, locked-down program in which the own engine runs. Each one serves a single site in a single tab.
 _Avoid_: Renderer, content process, worker, sandbox (for the program)
