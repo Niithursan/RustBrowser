@@ -6,8 +6,13 @@ status: accepted
 
 Opening real websites means reading bytes from anyone. We decided on two gates (see `GLOSSARY.md`). The opening gate must be passed before any build opens a real site, the owner's included, and it asks for safety only. The release gate must be passed before a public release may contain the own engine's switch. Rust Browser has no updater and its builds are not signed, so a security fix never reaches someone who does not update. A public build therefore stops opening real sites in the own engine 60 days after it was built. The conditions of both gates are listed in issue #191.
 
+Amended on 2027-01-01 (#373): there is a third gate, the form gate. It must be passed before any build, the owner's included, gives a real site cookies, anything a person types or chooses in a form, or a saved login. Like the opening gate it asks for safety only, is held by one constant in the code, opens with one pull request that the owner approves, and is shut again by a flaw that breaks one of its promises. Shutting the opening gate shuts it too. Its conditions are listed in #373. Once it is passed, the owner uses throwaway accounts only. Real accounts, and a public release whose own engine has cookies and forms, both wait for a review of the border around the page process (lockdown, messages, cookies and forms) by someone outside. A public release without that review can contain the switch only with the form gate shut. Not built yet.
+
 ## Considered Options
 
+- **Allow real accounts after some months without trouble** (2027-01-01): rejected. That nobody noticed a flaw does not show that there is none.
+- **Ask for the outside review at the form gate already** (2027-01-01): rejected. Throwaway accounts lose little, and without real sign-ins nobody could find out what the sites really do. If no reviewer is found or can be paid, throwaway accounts are where it stays.
+- **Send searches and other `GET` forms before the form gate** (2027-01-01): rejected. What is typed reaches the page process either way, and one rule is easier to test and to shut.
 - **Ask for correct layout, speed and memory budgets at the opening gate too**: rejected. They protect nobody, and real pages would first be seen at the very end.
 - **Let the owner look at real sites before the gate**: rejected. A hostile page is as dangerous on the owner's PC as on any other.
 - **Rely on people to update by hand**: rejected. Someone could read hostile pages with a vulnerable version for years.
