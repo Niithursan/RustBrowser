@@ -45,11 +45,13 @@ impl Entry {
 
 /// Whether the tool may not ask this server for anything by itself: Project Gutenberg's
 /// site is for people only (<https://www.gutenberg.org/policy/robot_access.html>), and the
-/// `robots.txt` of `lite.cnn.com` allows programs nothing.
+/// `robots.txt` of `lite.cnn.com` allows programs nothing. LWN's closes the site to several
+/// AI crawlers, so the owner decided that no agent fetches anything there (issue #365).
 pub fn people_only(address: &web_address::WebAddress) -> bool {
     address.host().is_some_and(|host| {
         let host = host.to_string();
-        host == "lite.cnn.com" || host == "gutenberg.org" || host.ends_with(".gutenberg.org")
+        let of = |site: &str| host == site || host.ends_with(&format!(".{site}"));
+        host == "lite.cnn.com" || of("gutenberg.org") || of("lwn.net")
     })
 }
 
@@ -175,9 +177,21 @@ mod tests {
 
     #[test]
     fn only_a_person_opens_a_site_that_wants_no_programs() {
-        let entries = read(LIST).unwrap();
-        assert!(!entries[0].by_hand());
-        assert!(entries[1].by_hand());
+        let by_hand = |address: &str| {
+            let entries = read(&format!("page wide - - {address}\n")).unwrap();
+            entries[0].by_hand()
+        };
+        for address in [
+            "https://www.gutenberg.org/ebooks/84",
+            "https://lite.cnn.com/",
+            "https://lwn.net/Articles/925371/",
+            "https://static.lwn.net/",
+        ] {
+            assert!(by_hand(address), "{address}");
+        }
+        for address in ["https://danluu.com/", "https://notlwn.net/"] {
+            assert!(!by_hand(address), "{address}");
+        }
     }
 
     #[test]

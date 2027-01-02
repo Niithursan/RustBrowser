@@ -305,8 +305,10 @@ goal. The figures are in `docs/engine-milestones.md`.
 - Files are written byte for byte as they came, still packed with gzip if they were. Of the
   headers only those that matter for showing a page are kept, and no cookies: some sites
   send each visitor's own network address back.
-- The program never asks Project Gutenberg or lite.cnn.com for anything: the first is for
-  people only, and the `robots.txt` of the second allows programs nothing. `by-hand` opens
+- The program never asks Project Gutenberg, lite.cnn.com or LWN for anything: the first is
+  for people only, the `robots.txt` of the second allows programs nothing, and that of LWN
+  closes the site to several AI crawlers, so the owner decided on 2027-01-01 that no agent
+  fetches anything there. LWN's pages of 2026-12-26 were saved before that. `by-hand` opens
   a window with a list of their pages. A person opens each one, and WebView2 loads it as any
   browser does. The program then makes the page narrower and zooms it, and keeps what
   arrived, which WebView2 hands over unpacked. The list comes back when a page is kept.
@@ -361,7 +363,7 @@ judging (`validation/ENGINE_MILESTONE_2.md`), so that a redesign is known before
   is not asked for again, so one that changed at the same address is not noticed. The page
   is recorded only once all its files are there: with a font that comes late, WebView2 shows
   another one.
-- **What a person opens:** the pages of Project Gutenberg and lite.cnn.com, which want no
+- **What a person opens:** the pages of Project Gutenberg, lite.cnn.com and LWN, which want no
   programs. The command lists them, and asks those sites for nothing. Open each one and look
   whether its reading tasks (issue #182) still work as before.
 - **What is compared:** the live page and the saved copy, both as this computer's WebView2
@@ -404,8 +406,8 @@ It is a change of its own with the reason in it, never together with a change of
 engine:
 
 1. If the page has another address now, write that into `pages.txt`.
-2. Save and record it with `save NAME`, or `by-hand NAME` for Project Gutenberg and
-   lite.cnn.com. That removes the old copy with its recordings, budget and times. If the
+2. Save and record it with `save NAME`, or `by-hand NAME` for Project Gutenberg,
+   lite.cnn.com and LWN. That removes the old copy with its recordings, budget and times. If the
    page is the first of a pair in `tasks::WAYS`, such as `hacker-news-front`, save the page
    that its link leads to in the same change, because a new front page has other links.
 3. Measure it with `measure NAME`, with nothing else running, and ask for its answers with
