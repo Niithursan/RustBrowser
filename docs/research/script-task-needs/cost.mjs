@@ -1,0 +1,17 @@
+// node cost.mjs NAME...: script time with and without V8's compiler, layouts, and how many of them a script forced.
+// RUNS visits each way, one after another, in a browser of their own; the smallest script time counts, as in #362.
+import fs from 'node:fs'; import { start, sleep } from './cdp.mjs'; import { visit } from './chain.mjs';
+const RUNS = +(process.env.RUNS || 3), out = {};
+// The numbers start again when a page gets a new process, so what each step adds is summed.
+const sum = (times, k) => { let all = 0, last = 0; for (const t of times) { const v = t[k] || 0; all += v >= last ? v - last : v; last = v; } return all; };
+async function traced(b, name) { const ev = []; const h = m => { if (m.method === 'Tracing.dataCollected') ev.push(...m.params.value); }; b.on.add(h); let ended; const end = new Promise(r => { ended = m => m.method === 'Tracing.tracingComplete' && r(); b.on.add(ended); });
+  await b.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['devtools.timeline', 'blink', 'v8'], excludedCategories: ['*'] } }); const r = await visit(b, name); await b.send('Tracing.end'); await Promise.race([end, sleep(20000)]); b.on.delete(h); b.on.delete(ended);
+  const by = new Map(); for (const e of ev) if (e.ph === 'X' || e.ph === 'B' || e.ph === 'E') { const k = e.pid + '/' + e.tid; by.has(k) ? by.get(k).push(e) : by.set(k, [e]); }
+  let layouts = 0, forced = 0, styles = 0, forcedStyles = 0; const RUN = /^(FunctionCall|EvaluateScript|v8\.evaluateModule|RunMicrotasks|V8\.Execute|v8\.callFunction)$/;
+  for (const l of by.values()) { l.sort((a, b) => a.ts - b.ts || (b.dur || 0) - (a.dur || 0)); let until = 0; for (const e of l) { if (e.ph !== 'X' && !(e.name === 'Layout' && e.ph === 'B')) continue; if (RUN.test(e.name)) until = Math.max(until, e.ts + (e.dur || 0)); else if (e.name === 'Layout') { layouts++; if (e.ts < until) forced++; } else if (e.name === 'UpdateLayoutTree') { styles++; if (e.ts < until) forcedStyles++; } } }
+  return { ok: r.ok, layouts, forced, styles, forcedStyles }; }
+for (const n of process.argv.slice(2)) { const o = out[n] = {};
+  for (const jitless of [false, true]) { const b = await start({ offline: true, jitless }); const rs = []; for (let i = 0; i < RUNS; i++) { const r = await visit(b, n, { time: true }); if (r.ok) rs.push({ script: Math.round(sum(r.times, 'ScriptDuration') * 1000), layoutMs: Math.round(sum(r.times, 'LayoutDuration') * 1000), styleMs: Math.round(sum(r.times, 'RecalcStyleDuration') * 1000), count: sum(r.times, 'LayoutCount'), heap: +(Math.max(...r.times.map(t => t.JSHeapUsedSize || 0)) / 1048576).toFixed(1), steps: r.times.map(t => [t.step, Math.round(t.ScriptDuration * 1000)]) }); else console.log(n, 'failed', r.failed, r.why); }
+    rs.sort((a, b) => a.script - b.script); o[jitless ? 'jitless' : 'jit'] = { ...rs[0], all: rs.map(r => r.script) }; if (!jitless) o.trace = await traced(b, n); await b.close(); }
+  console.log(n, 'script', o.jit.script, 'ms', JSON.stringify(o.jit.all), 'without compiler', o.jitless.script, JSON.stringify(o.jitless.all), '| layout', o.jit.layoutMs, 'style', o.jit.styleMs, 'layouts', o.jit.count, '| trace', JSON.stringify(o.trace), '| heap', o.jit.heap, '|', JSON.stringify(o.jit.steps)); fs.writeFileSync('out/cost.json', JSON.stringify({ ...(fs.existsSync('out/cost.json') ? JSON.parse(fs.readFileSync('out/cost.json')) : {}), ...out }, null, 1)); }
+process.exit(0);

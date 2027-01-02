@@ -3,8 +3,8 @@
 import fs from 'node:fs'; import { start } from './cdp.mjs'; import { visit } from './chain.mjs'; import { groups, without } from './without.mjs';
 const AT = +(process.env.AT || 5), L = process.argv.slice(2); let at = 0; const names = groups.map(g => g[0]), old = n => { try { return JSON.parse(fs.readFileSync(`oldout/${n}.sure.json`)).need; } catch { return null; } };
 export const usedBy = docs => new Set(groups.filter(g => docs.some(d => [d.api, d.js, d.detail].some(o => Object.keys(o).some(k => g[2].test(k))))).map(g => g[0]));
-async function one(name) {
-  const b = await start({ offline: true }), steps = []; const full = await visit(b, name, { shot: 'full' }), again = await visit(b, name, { like: full.words }); if (!full.ok || !again.ok) throw new Error('the full page fails: ' + (full.why || again.why || again.broken));
+async function one(b, name) {
+  const full = await visit(b, name, { shot: 'full' }), again = await visit(b, name, { like: full.words }); if (!full.ok || !again.ok) throw new Error('the full page fails: ' + (full.why || again.why || again.broken));
   const probe = await visit(b, name, { probe: true }), used = usedBy(probe.documents), like = full.words, look = {}; let last;
   const go = (x, o = {}) => visit(b, name, { without: without(x), like, ...o }), ok = async (x, n = 2) => { for (let i = 0; i < n; i++) { last = await go(x); if (last.ok) return true; } return false; };
   const before = old(name), first = before ? names.filter(g => !before.includes(g)) : names.filter(g => !used.has(g)); let gone = [], need = [];
@@ -17,6 +17,7 @@ async function one(name) {
     if (f.ok && !v.ok) { const p = await visit(b, name, { variant, probe: true }); const u = [...usedBy(p.documents)].filter(g => gone.includes(g)); let g2 = gone.filter(g => !u.includes(g)); const pass = async x => { for (let i = 0; i < 2; i++) { const w = await visit(b, name, { variant, without: without(x), like: f.words }); if (w.ok) return true; r.last = w.failed + ': ' + w.why; } return false; };
       if (await pass(g2)) for (const g of u) if (await pass([...g2, g])) g2.push(g); else r.adds.push([g, r.last]); else r.adds.push(['not found', r.last]); } }
   fs.writeFileSync(`out/${name}.need.json`, JSON.stringify({ name, need, gone, used: [...used], look, startOk, end: end.ok, same: end.same, before, variants: vs, fullSteps: full.done, moves: full.moves, hosts: full.askedHosts, dialogs: full.dialogs }, null, 1));
-  console.log(name, 'same set as before', startOk, 'end', end.ok, '|', need.map(g => `${g} [${look[g].step}]${look[g].alone[0] === 'f' ? '!' : ''}`).join(', '), '| new:', before ? need.filter(g => !before.includes(g)).join() : '-', '| gone now:', before ? before.filter(g => !need.includes(g)).join() : '-', '|', JSON.stringify(vs)); await b.close();
+  console.log(name, 'same set as before', startOk, 'end', end.ok, '|', need.map(g => `${g} [${look[g].step}]${look[g].alone[0] === 'f' ? '!' : ''}`).join(', '), '| new:', before ? need.filter(g => !before.includes(g)).join() : '-', '| gone now:', before ? before.filter(g => !need.includes(g)).join() : '-', '|', JSON.stringify(vs));
 }
-if (process.argv[1]?.endsWith('need.mjs')) { await Promise.all([...Array(AT)].map(async () => { while (at < L.length) { const n = L[at++]; try { await one(n); } catch (e) { console.log(n, 'FAILED', e.message); } } })); process.exit(0); }
+// One browser; AT sites at a time in tabs of their own. What counts as needed is tried once more by confirm.mjs, one tab at a time.
+if (process.argv[1]?.endsWith('need.mjs')) { const b = await start({ offline: true }); console.log('browser', b.pid); await Promise.all([...Array(AT)].map(async () => { while (at < L.length) { const n = L[at++]; try { await one(b, n); } catch (e) { console.log(n, 'FAILED', e.message); } } })); await b.close(); process.exit(0); }

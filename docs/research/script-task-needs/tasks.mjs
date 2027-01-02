@@ -35,7 +35,7 @@ export const sites = {
     { n: 'change and run', do: write('fmt.Println("changed it")'), keys: async h => { await h.key('Tab', 8, 30); await writeKeys('fmt.Println("changed it")')(h); }, done: `/^changed it/m.test(${out})&&/Program exited/.test(${out})` },
     { n: 'make a mistake', do: write('fmt.Printn("changed it")'), keys: async h => { await writeKeys('fmt.Printn("changed it")')(h); }, done: `/undefined: fmt\\.Printn/.test(${out})` },
     { n: 'reload', page: true, do: h => h.reload(), done: reloaded(`/package main/.test(${q('textarea#code')}.value)`) } ] },
-  wikisort: { url: 'https://en.wikipedia.org/wiki/List_of_countries_and_dependencies_by_population', steps: [
+  wikisort: { also: ['wikisearch'], url: 'https://en.wikipedia.org/wiki/List_of_countries_and_dependencies_by_population', steps: [
     { n: 'sort', do: async h => { await h.click(`js:${all('table.sortable th')}.find(e=>/Location/.test(e.innerText))`); }, keys: async h => { await h.tabTo(`js:${all('table.sortable th')}.find(e=>/Location/.test(e.innerText))`, 700); await h.key('Enter'); }, done: `!!${q('table.sortable th.headerSortUp, table.sortable th.headerSortDown')}&&${sorted(1)}` },
     { n: 'sort the other way', do: async h => { await h.click(`js:${all('table.sortable th')}.find(e=>/Location/.test(e.innerText))`); }, keys: h => h.key('Enter'), done: sorted(-1) },
     { n: 'reload', page: true, do: h => h.reload(), done: reloaded(`${all('table.sortable th.headerSort')}.length>3&&!${q('th.headerSortDown')}`) } ] },
@@ -45,7 +45,7 @@ export const sites = {
     { n: 'go back', do: h => h.back(), done: `/\\/search/.test(location.pathname)&&/serde_json/.test(document.body.innerText)` },
     { n: 'reload', page: true, do: h => h.reload(), done: `performance.getEntriesByType('navigation')[0].type==='reload'&&/serde_json/.test(document.body.innerText)` } ] },
   pydocs: { url: 'https://docs.python.org/3/search.html', steps: [
-    { n: 'search', do: async h => { await h.click('#search-documentation input[name=q], form input[name=q]'); await h.type('asyncio'); await h.key('Enter'); }, done: `/Search finished|found \\d+ page/i.test(document.body.innerText)&&${all('#search-results li')}.length>3` },
+    { n: 'search', do: async h => { await h.click('#search-documentation input[name=q], form input[name=q]'); await h.type('asyncio'); await h.key('Enter'); }, keys: async h => { await h.tabTo('#search-documentation input[name=q], form input[name=q]'); await h.type('asyncio'); await h.key('Enter'); }, done: `/Search finished|found \\d+ page/i.test(document.body.innerText)&&${all('#search-results li')}.length>3` },
     { n: 'open a result', do: async h => { await h.click('#search-results li a'); }, keys: async h => { await h.tabTo('#search-results li a'); await h.key('Enter'); }, done: `!/search\\.html/.test(location.pathname)&&!!${q('h1')}&&/asyncio/i.test(document.body.innerText)` },
     { n: 'go back', do: h => h.back(), done: `/search\\.html/.test(location.pathname)&&/Search finished|found \\d+ page/i.test(document.body.innerText)&&${all('#search-results li')}.length>3` },
     { n: 'reload', page: true, do: h => h.reload(), done: reloaded(`/Search finished|found \\d+ page/i.test(document.body.innerText)&&${all('#search-results li')}.length>3`) } ] },

@@ -10,20 +10,30 @@ const person = `js:${all('button')}.find(e=>/^Person/.test(e.innerText.trim())&&
 const tick = async h => { const box = q('input[name="people[]"]'); if (!await h.look(shown(box + '.labels[0]'))) { await h.click(person); await h.sleep(300); } await h.click(`js:${box}.labels[0]`); await h.sleep(1500); if (!await h.look(`/people/.test(location.search)`)) await h.click(link('button', '/^(Filter results|Apply)/')); };
 export const sites = {
   wikiread: { url: 'https://en.wikipedia.org/wiki/Main_Page', steps: [
-    { n: 'open an article', page: true, do: h => h.click('#mp-tfa p b a'), done: `!/Main_Page/.test(location.pathname)&&${shown(q('#mw-content-text p'))}&&${text}.length>3000` } ] },
-  wikiarticle: { url: 'https://en.wikipedia.org/wiki/Web_browser', steps: [
+    { n: 'open an article', page: true, do: h => h.click('#mp-tfa p b a'), done: `!/Main_Page/.test(location.pathname)&&${all('#mw-content-text p')}.some(e=>e.innerText.length>200&&e.getBoundingClientRect().height>0&&e.checkVisibility({visibilityProperty:true,opacityProperty:true}))&&${text}.length>3000` } ] },
+  // Web browser has no infobox (checked on 2027-01-02 and in the copy of 2026-12-26), the article it links to has one.
+  // That article's HTML is the saved copy of milestone 2 (add-linked.py); the files of its scripts are the recorded ones.
+  wikiarticle: { rec: 'wikiarticle2', also: ['wikiread', 'wikijapan', 'wikisearch', 'wikisort'], url: 'https://en.wikipedia.org/wiki/Web_browser', steps: [
     { n: 'jump to a section', do: h => h.click(`js:${all('a[href="#History"]')}.find(e=>e.getBoundingClientRect().width>0)`), done: `location.hash==='#History'&&${inView(q('#History'))}` },
-    { n: 'see the infobox', do: h => h.key('Home'), done: shown(q('.infobox')) },
-    { n: 'follow a link', page: true, do: h => h.click('#mw-content-text p a[href="/wiki/World_Wide_Web"]'), done: `/World_Wide_Web/.test(location.pathname)&&${shown(q('#mw-content-text p'))}` },
-    { n: 'go back', page: true, do: h => h.back(), done: `/Web_browser/.test(location.pathname)&&${shown(q('#mw-content-text p'))}` } ] },
+    { n: 'follow a link', page: true, do: h => h.click(`js:${all('#mw-content-text p a')}.find(e=>/wiki.World_Wide_Web$/.test(e.href)&&e.getBoundingClientRect().width>0)`), done: `/World_Wide_Web/.test(location.pathname)&&${shown(q('#mw-content-text p:not(.mw-empty-elt)'))}&&${shown(q('.infobox'))}` },
+    { n: 'go back', page: true, do: async h => { await h.back(); }, done: `/Web_browser/.test(location.pathname)&&${shown(q('#mw-content-text p:not(.mw-empty-elt)'))}` } ] },
   wikijapan: { url: 'https://en.wikipedia.org/wiki/Japan', steps: [
     { n: 'read to the end', do: async h => { const high = await h.look('document.documentElement.scrollHeight'); for (let y = 0; y < high; y += 800) { await h.look(`window.scrollTo({top:${y},behavior:'instant'})`); await h.sleep(60); } }, done: `${all('#mw-content-text p')}.filter(e=>e.innerText.length>80&&!e.getBoundingClientRect().height).length===0&&${all('#mw-content-text img')}.filter(e=>e.getBoundingClientRect().width>100&&e.complete&&e.naturalWidth).length>10` } ] },
   wikisearch: { url: 'https://en.wikipedia.org/wiki/Web_browser', rec: 'wikisearch', steps: [
     { n: 'search for a title', do: async h => { await h.click(`js:${all('input[name=search]')}.find(e=>e.getBoundingClientRect().width>50)`); await h.sleep(1200); await h.type('Firefox', 120); await h.sleep(800); await h.key('Enter'); }, done: /GET Document https:\/\/en\.wikipedia\.org\/(w\/index\.php|wiki\/Special:Search)\?.*search=Firefox/ } ] },
-  hnread: { url: 'https://news.ycombinator.com/', slow: 31000, steps: [
-    { n: 'open the comments', page: true, do: h => h.click(`js:${all('.subtext a, .subline a')}.find(e=>/\\d+.comments/.test(e.innerText))`), done: `/item/.test(location.pathname)&&${all('.commtext')}.length>3&&${shown(q('.commtext'))}` },
-    { n: 'go back', page: true, do: h => h.back(), done: `location.pathname==='/'&&${all('tr.athing')}.length>=20` },
+  // These three come from the saved pages of milestone 2 (saved-rec.py), so nobody opened the sites again for them.
+  hnread: { url: 'https://news.ycombinator.com/', steps: [
+    { n: 'open the comments', page: true, do: h => h.click(`js:${all('.subtext a, .subline a')}.find(e=>/item\\?id=51061881/.test(e.href)&&/comments/.test(e.innerText))`), done: `/item/.test(location.pathname)&&${all('.commtext')}.length>3&&${shown(q('.commtext'))}` },
+    { n: 'go to a parent comment', do: h => h.click(`js:${all('a.clicky')}.find(e=>e.innerText==='parent')`), done: `${all('.commtext')}.length>3&&scrollY>100` },
+    { n: 'go back', page: true, do: async h => { await h.back(); if (await h.look(`location.pathname==='/item'`)) await h.back(); }, done: `location.pathname==='/'&&${all('tr.athing')}.length>=20` },
     { n: 'next page', page: true, do: h => h.click('a.morelink'), done: `/p=2/.test(location.search)&&${all('tr.athing')}.length>=20` } ] },
+  cnn: { url: 'https://lite.cnn.com/', steps: [
+    { n: 'open an article', page: true, do: h => h.click('a[href*="/2026/12/26/economy/holiday-returns-gifts"]'), done: `/holiday-returns/.test(location.pathname)&&${all('p')}.filter(e=>e.innerText.length>80&&e.getBoundingClientRect().height>0).length>5` },
+    { n: 'go back', page: true, do: h => h.back(), done: `location.pathname==='/'&&${all('li a')}.length>20` } ] },
+  gutenberg: { url: 'https://www.gutenberg.org/', steps: [
+    { n: 'open the details', page: true, do: h => h.click('a[href$="/ebooks/84"]'), done: `/ebooks.84/.test(location.pathname)&&${shown(q('h1'))}` },
+    { n: 'open the book', page: true, do: h => h.click('a[href$="/cache/epub/84/pg84-images.html"]'), done: `/pg84/.test(location.pathname)&&${all('p')}.length>100` },
+    { n: 'jump to a chapter', do: h => h.click(`js:${all('a[href^="#"]')}.find(e=>/^Chapter 5$/i.test(e.innerText.trim()))`), done: `/^#./.test(location.hash)&&scrollY>2000` } ] },
   govread: { url: 'https://www.gov.uk/vat-rates', steps: [
     { n: 'see the table', do: h => h.sleep(50), done: `${shown(q('table'))}&&/20%/.test(${q('table')}.innerText)` },
     { n: 'follow a link', page: true, do: h => h.click('main a[href$="/vat-rates-on-different-goods-and-services"], main a[href*="rates-of-vat-on-different-goods"]'), done: `/different-goods/.test(location.pathname)&&${shown(q('main table, main .govspeak'))}` },
@@ -56,6 +66,4 @@ export const sites = {
   archforum: { url: 'https://bbs.archlinux.org/index.php', slow: 2000, steps: [
     { n: 'open a forum', page: true, do: h => h.click('#brdmain .tclcon h3 a'), done: `/viewforum/.test(location.pathname)&&${all('#brdmain table tr')}.length>5` },
     { n: 'jump with the list', page: true, do: async h => { await h.click('#qjump select'); await h.key('ArrowDown'); await h.key('ArrowDown'); await h.key('Enter'); await h.sleep(1200); if (!await h.look(`/id=/.test(location.search)&&${q('#qjump select')}.selectedIndex>1`)) await h.click('#qjump input[type=submit]'); }, done: `/viewforum/.test(location.pathname)&&${q('#qjump select')}.selectedIndex>1` } ] },
-  archlogin: { url: 'https://bbs.archlinux.org/login.php', steps: [
-    { n: 'send it empty', do: h => h.click('#login input[type=submit]'), done: 'true' } ] },
 };

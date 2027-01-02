@@ -81,6 +81,8 @@ export const alike = (a, b) => { const n = new Map(); for (const w of a) n.set(w
 // page after each step; then a step also counts as failed when the screen shows other words.
 export async function visit(b, name, { live = false, scripts = true, probe = false, time = false, without = '', shot = '', like = null, variant = '', patch = null, upTo = 99, all = false, judge = true } = {}) {
   const site = sites[name], t = await tab(b, { scripts, zoom: variant === 'zoom' ? 1.5 : 1 }), rec = (site.rec || name) + '.json', misses = [], asked = [], blocked = [], documents = [], log = live ? [] : JSON.parse(fs.readFileSync(file(REC, rec)));
+  // Files that this way needs and another recording of the site has.
+  if (!live) for (const r of site.also || []) log.push(...JSON.parse(fs.readFileSync(file(REC, r + '.json'))).filter(e => /load\.php/.test(e.url || '') && !log.some(x => x.url === e.url)));
   const res = { name, variant, done: [], same: [], words: [], moves: [], times: [] };
   try {
     const net = live ? await record(t, log, asked, blocked) : await replay(t, log, misses, asked, patch);
@@ -109,7 +111,7 @@ export async function visit(b, name, { live = false, scripts = true, probe = fal
   await t.close(); return res;
 }
 if (process.argv[1]?.endsWith('chain.mjs')) {
-  const [, , cmd, name, variant = ''] = process.argv, live = cmd === 'record' || cmd === 'record-off'; const b = await start({ offline: !live, bfcache: process.env.BFCACHE === '1' });
+  const [, , cmd, name, variant = ''] = process.argv, live = cmd === 'record' || cmd === 'record-off'; if (live && !['wikiread', 'hnread'].includes(name)) { console.log('no more live visits'); process.exit(1); } const b = await start({ offline: !live, bfcache: process.env.BFCACHE === '1' });
   console.log('browser', b.pid); const r = await visit(b, name, { variant, live, probe: cmd === 'probe', time: cmd === 'time', scripts: !cmd.endsWith('off'), shot: cmd === 'probe' || cmd === 'time' ? '' : (live ? 'live' : cmd) });
   fs.writeFileSync(file(OUT, `${name}${variant ? '-' + variant : ''}.${cmd}.json`), JSON.stringify(r)); const { words, start: s0, documents, times, ...s } = r; console.log(JSON.stringify(s, null, 1)); await b.close(); process.exit(0);
 }
