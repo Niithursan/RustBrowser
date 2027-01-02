@@ -6,6 +6,8 @@ status: accepted
 
 Automated tests of real sites never visit them. They use saved pages, kept in a separate private GitHub repository that CI reads with a read-only key. This public repository holds only their addresses, dates and checksums. Beside each saved page lies the system engine's result for it with scripts off, recorded once, and the own engine is compared with that. Tests of the network process use a small server of our own on the same machine.
 
+Amended on 2027-01-01 (#372), before forms and cookies are built: pages behind a sign-in are never saved, not even from throwaway accounts, because they hold an account's name and secret tokens, and agents read the private repository. For those pages alone, the imitation rejected below is used: our own test server imitates how the four sites with signing in on the form list take a login and answer forms, from facts noted about them and without their text. This guards less than saved pages do. A change on the real site goes unnoticed until the owner, who repeats signing in on the live sites before each release, meets it. Signed-out pages with forms are still saved.
+
 ## Considered Options
 
 - **Saved pages in this repository**: rejected. The repository is public, so committing a page republishes it. The terms of Hacker News and lite.cnn.com forbid that, no licence was found on danluu.com, and reader comments on LWN belong to their authors.
