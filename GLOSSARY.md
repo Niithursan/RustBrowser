@@ -112,6 +112,18 @@ _Avoid_: JavaScript list, app list, supported sites
 Something a person does on a script-list site that fails without scripts, such as sorting a table or seeing suggestions while typing. A site works when every one of its script tasks succeeds.
 _Avoid_: Test case, scenario, user story
 
+**Majority bar**:
+What must be shown before the owner ends the hold on releases: the own engine works on at least 60 of the 100 sites of a **final draw**, and is stable. It is not the **release gate**, which decides whether a release may contain the own engine's switch, and far less than **on par**.
+_Avoid_: Majority list, release gate, on par
+
+**Practice draw**:
+100 sites drawn at random from the most visited ones, which are known while the own engine is improved. How many of them work is for information only.
+_Avoid_: Test set, sample, site list
+
+**Final draw**:
+100 sites drawn afresh, from the newest list of most visited sites, once the owner thinks the own engine is ready. It alone decides the **majority bar**, and becomes a **practice draw** if the bar is missed.
+_Avoid_: Test set, sample, final list
+
 **Memory budget**:
 The memory a tab may use to show one of the sites on the reading list. Going over it fails our tests; it never closes a page.
 _Avoid_: Memory limit, hard limit (the point where the browser ends the page)
