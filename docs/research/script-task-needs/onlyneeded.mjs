@@ -1,0 +1,5 @@
+// node onlyneeded.mjs NAME WAY: one task in one way with only the groups it needs, three times, by #362's rule and by the steps alone.
+import fs from 'node:fs'; import { start } from './cdp.mjs'; import { visit } from './chain.mjs'; import { groups, without } from './without.mjs';
+const [n, variant] = process.argv.slice(2), b = await start({ offline: true }), out = {};
+for (const kind of ['need', 'bare']) { const need = JSON.parse(fs.readFileSync(`out/${n}.${kind}.json`)).need, full = await visit(b, n, { variant }); out[kind] = []; for (let i = 0; i < 3; i++) { const v = await visit(b, n, { variant, without: without(groups.map(g => g[0]).filter(g => !need.includes(g))), like: kind === 'need' ? full.words : null }); out[kind].push({ ok: v.ok, failed: v.failed, why: v.why, same: v.same }); } console.log(n, variant, kind, need.length, 'full', full.ok, JSON.stringify(out[kind])); }
+fs.writeFileSync(`out/${n}-${variant}.onlyneeded.json`, JSON.stringify(out, null, 1)); await b.close(); process.exit(0);

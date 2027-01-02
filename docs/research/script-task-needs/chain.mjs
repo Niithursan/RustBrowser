@@ -39,7 +39,7 @@ const bare = u => u.split(/[?#]/)[0];
 export async function replay(t, log, misses, asked, patch, stand) {
   const all = log.filter(e => e.status && e.method && !e.lost), at = new Map(), modules = all.some(e => /load\.php/.test(e.url)) ? bundles(all) : null; let open = 0;
   const bundle = u => { if (!modules || !/load\.php\?/.test(u) || /[?&]only=/.test(u)) return null; const want = unpack(new URL(u).searchParams.get('modules') || ''), no = want.filter(m => !modules.has(m)); if (no.length) misses.push('modules ' + no.join()); return { type: 'Script', url: u, status: 200, headers: { 'content-type': 'text/javascript; charset=utf-8' }, body: want.map(m => modules.get(m) || '').join('') + (no.length ? `mw.loader.state(${JSON.stringify(Object.fromEntries(no.map(m => [m, 'missing'])))});` : '') }; };
-  const standIn = (u, type) => { if (type !== 'Document' || !stand?.test.test(u)) return null; const e = all.find(e => e.type === 'Document' && e.url === stand.from), b = Buffer.from(e.body, e.b64 ? 'base64' : 'utf8').toString(); misses.push('stand-in for ' + u); return { ...e, b64: false, body: b.replace(/<head[^>]*>/i, '$&<meta name="stand-in">') }; };
+  const standIn = (u, type) => { if (type !== 'Document' || !stand?.test.test(u)) return null; const e = all.find(e => e.type === 'Document' && e.url === stand.from), b = Buffer.from(e.body, e.b64 ? 'base64' : 'utf8').toString(); misses.push('stand-in for ' + u); return { ...e, b64: false, body: (stand.fill ? stand.fill(b, new URL(u).searchParams) : b).replace(/<head[^>]*>/i, '$&<meta name="stand-in">') }; };
   const pick = (k, l) => { if (!l.length) return null; const i = at.get(k) || 0; at.set(k, i + 1); return l[Math.min(i, l.length - 1)]; };
   const index = new Map(); for (const e of all) for (const k of [e.method + ' ' + e.url.split('#')[0], e.method + ' ~' + bare(e.url)]) index.has(k) ? index.get(k).push(e) : index.set(k, [e]);
   const find = (m, u, post) => { const k = m + ' ' + u, l = index.get(k) || (/load\.php|\/search|\/crates\/|\.html\?/.test(u) ? [] : index.get(m + ' ~' + bare(u))) || []; if (post) { const same = l.filter(e => e.post === post); if (same.length) return same[0]; } return pick(k, l); };
@@ -106,6 +106,8 @@ export async function visit(b, name, { live = false, scripts = true, probe = fal
     const h = hands(t, asked); if (shot) await picture(t, `${name}${variant}.${shot}.0.png`); if (time) res.times.push({ step: 'open', ...await metrics(t) });
     res.start = await t.look(all ? ALLWORDS : WORDS).catch(() => []); let i = 0;
     for (const s of site.steps.slice(0, upTo)) { i++; const before = asked.length;
+      // What a page tells as it goes can be lost with it, so it is asked before every step too. What counts is which members were used, not how often.
+      if (probe) { const d = await t.eval('window.__sum()', { user: false }).catch(() => null); if (d) documents.push(JSON.parse(d)); }
       try { if (live && site.slow && s.page) await sleep(site.slow); await (variant && s[variant] || s.do)(h); await h.until(variant && s['done_' + variant] || s.done, without || patch ? 7000 : 12000); await settle(net, () => true, 450, 8000);
         // It has to last: crates.io showed a package for a moment and then an error page.
         { const test = variant && s['done_' + variant] || s.done; if (!live && !(test instanceof RegExp) && !await t.look(test)) throw new Error('it did not last: ' + test.slice(0, 120)); }

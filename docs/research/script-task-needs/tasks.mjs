@@ -38,7 +38,9 @@ export const sites = {
     { n: 'make a mistake', do: write('fmt.Printn("changed it")'), keys: async h => { await writeKeys('fmt.Printn("changed it")')(h); }, done: `/undefined: fmt\\.Printn/.test(${out})` },
     { n: 'reload', page: true, do: h => h.reload(), done: reloaded(`/package main/.test(${q('textarea#code')}.value)`) } ] },
   wikisort: { also: ['wikisearch', 'wikiread', 'wikijapan', 'wikiarticle'], url: 'https://en.wikipedia.org/wiki/List_of_countries_and_dependencies_by_population', steps: [
-    { n: 'sort', do: async h => { await h.click(`js:${all('table.sortable th')}.find(e=>/Location/.test(e.innerText))`); }, keys: async h => { await h.tabTo(`js:${all('table.sortable th')}.find(e=>/Location/.test(e.innerText))`, 700); await h.key('Enter'); }, done: `!!${q('table.sortable th.headerSortUp, table.sortable th.headerSortDown')}&&${sorted(1)}` },
+    // At 150% Wikipedia asks for larger pictures, which no recording has. They fail as they come into view and the page moves under the
+    // pointer, so this way goes to the table first and presses once it lies still.
+    { n: 'sort', zoom: async h => { await h.look(`(${all('table.sortable th')}.find(e=>/Location/.test(e.innerText)).scrollIntoView({block:'center'}),1)`); await h.sleep(900); await h.click(`js:${all('table.sortable th')}.find(e=>/Location/.test(e.innerText))`); }, do: async h => { await h.click(`js:${all('table.sortable th')}.find(e=>/Location/.test(e.innerText))`); }, keys: async h => { await h.tabTo(`js:${all('table.sortable th')}.find(e=>/Location/.test(e.innerText))`, 700); await h.key('Enter'); }, done: `!!${q('table.sortable th.headerSortUp, table.sortable th.headerSortDown')}&&${sorted(1)}` },
     { n: 'sort the other way', do: async h => { await h.click(`js:${all('table.sortable th')}.find(e=>/Location/.test(e.innerText))`); }, keys: h => h.key('Enter'), done: sorted(-1) },
     { n: 'reload', page: true, do: h => h.reload(), done: reloaded(`${all('table.sortable th.headerSort')}.length>3&&!${q('th.headerSortDown')}`) } ] },
   crates: { url: 'https://crates.io/', steps: [

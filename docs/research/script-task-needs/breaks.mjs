@@ -21,6 +21,7 @@ async function one(b, name) {
   tries.push(['everything fails to parse', { patch: refuse({ file: () => true, inline: true, handlers: true }) }], ['only the files fail to parse', { patch: refuse({ file: () => true }) }], ['only the scripts in the page fail to parse', { patch: refuse({ inline: true, handlers: true }) }]);
   for (const f of files) tries.push(['file ' + f.replace(/^https:\/\//, '').slice(0, 170), { patch: refuse({ file: u => u === f }) }]);
   tries.push(['all 89 groups missing', { without: without(names) }]); if (set) tries.push(['only the groups of the script list', { without: without(names.filter(g => !set.includes(g))) }]);
+  tries.push(['the groups it was not seen to use', { without: without(names.filter(g => !used.includes(g))) }]);
   for (const g of used) tries.push(['without ' + g, { without: without([g]) }]);
   // ONLY=words: only the tries whose name holds them, into a file of its own.
   if (process.env.ONLY) tries.splice(0, tries.length, ...tries.filter(t => t[0].includes(process.env.ONLY)));
