@@ -124,6 +124,10 @@ _Avoid_: Memory budget, memory cap, ceiling
 What must be proven before any build, the owner's included, may open a real site in the **own engine**. It asks for safety only, and a flaw that breaks one of its promises shuts it again.
 _Avoid_: First gate, launch gate, the gate (alone: elsewhere in these documents a gate is any required check)
 
+**Form gate**:
+What must be proven before any build, the owner's included, may give a real site cookies, anything a person types or chooses in a form, or a saved login in the **own engine**. It comes after the opening gate, asks for safety only, and is shut by a flaw that breaks one of its promises or whenever the opening gate is shut.
+_Avoid_: Second opening gate, cookie gate, sign-in gate (a search needs it too), the gate (alone)
+
 **Release gate**:
 What must be proven before a public release may contain the switch that turns on the **own engine**. Each later milestone adds its own conditions to it.
 _Avoid_: Second gate, release checklist (that covers the whole browser), release candidate
