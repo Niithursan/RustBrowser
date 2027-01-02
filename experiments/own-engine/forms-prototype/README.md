@@ -14,3 +14,5 @@ The pink bar switches the controls (`?variant=`) and, apart from them, the brows
 Not shown: input methods for other languages, Narrator, narrow windows, fields inside boxes that scroll.
 
 `edge-keys.py` asks the installed Edge (headless) how its own controls answer keys.
+
+Verdict (owner, 2027-01-01): A, with questions as a card under the address (1). The full answer is in issue #368.
