@@ -16,14 +16,14 @@ other words, without it. It is one set that is enough, not the only one.
 - **New syntax also comes only from that page:** BigInt literals, tagged templates, named groups and the flag `y` in regular expressions, and `new.target`. Without the files that hold them the package does not open (**M**; for `new.target` see the table).
 - **The earlier lists add one group: SVG elements made by scripts** (`createElementNS`), for Wikipedia's search field. They add no syntax.
 - **With those 34 groups and nothing else, every earlier task that could be measured succeeds with scripts on** (**M**).
-- **Half an engine is worse than none on two sites.** GOV.UK and Wikipedia hide things early and open them later by script. If a script stops in between, they stay hidden: GOV.UK's news filters, and at 150% Wikipedia's contents and search. If no script runs at all, both fall back to the page without scripts and everything works.
+- **Half an engine is worse than none on two sites.** GOV.UK and Wikipedia hide things early and open them later by script. If a script stops in between, they stay hidden: GOV.UK's news filters, and Wikipedia's contents at 150%. Wikipedia's search field is lost at any size if `createElementNS` is missing. If no script runs at all, both fall back to the page without scripts and everything works.
 - **Open:** everything on LWN and SourceHut, everything behind a sign-in, DuckDuckGo's results and Debian's search (both stop programs with a check), and Wikipedia's search results and suggestions.
 
 ## How it was done
 
 1. Each host's `robots.txt` was read first and followed. Each task was then done live once, slowly, and every answer recorded. Everything after that ran from the recordings with the network cut.
 2. Every chain of steps was replayed in full and its pictures looked at before anything was taken away.
-3. **Script tasks:** groups were removed before the page's scripts ran, first all that were never used, then one after the other, as in #362. Each group that seemed needed was then removed once more alone, and each task was run with only its needed groups, in all three ways.
+3. **Script tasks:** groups were removed before the page's scripts ran, first all that were never used, then one after the other, as in #362. Each group that seemed needed was then removed once more alone (**M**: all failed again but `fetch` in the Rust Book), and each task was run with only its needed groups, in all three ways.
 4. **Two rules.** #362's rule (*same words*): every step ends, and at least 90% of the words on the screen are those of the full page. The weaker rule (*steps only*): every step ends and its result is still there once the page has settled.
 5. **Earlier tasks** work without scripts, so "it still works" says little. Each was done with all scripts, with none, and then with something failing: every script refused by the parser, only the files, only the scripts in the page, each file alone, all 89 groups missing, each used group missing, and only the groups of the script list present. The groups that a page was not seen to use were taken away together. Each try was compared with both the full page and the one without scripts.
 
@@ -57,11 +57,11 @@ Notes to the table:
 
 ### The other ways: keyboard, 150%, reload
 
-- **Keyboard alone** works on all eight. It needs no further group by #362's rule. By the weaker rule the Rust Book needs `querySelector`. What it does need is ordinary behaviour of the browser: moving from link to link and field to field with Tab, Enter on a link or button, arrow keys reaching the page's scripts as `keydown` before the field uses them, and `focus()` called by scripts (GOV.UK, the Rust Book, Go Playground, crates.io).
-- **150%** works on all eight and needs nothing more, but for one button on Wikipedia.
-- **Reload** works on all eight. crontab.guru, the Python docs and crates.io find their place again from the address, which the first changes at every letter. The Go Playground and the Wikipedia table start afresh, as they do in Edge.
+- **Keyboard alone** works on all eight (**M**). It needs no further group by #362's rule. By the weaker rule the Rust Book needs `querySelector`. What it does need is ordinary behaviour of the browser: moving from link to link and field to field with Tab, Enter on a link or button, arrow keys reaching the page's scripts as `keydown` before the field uses them, and `focus()` called by scripts (GOV.UK, the Rust Book, Go Playground, crates.io).
+- **150%** works on all eight and needs nothing more, but for one button on Wikipedia (**M**).
+- **Reload** works on all eight (**M**). crontab.guru, the Python docs and crates.io find their place again from the address, which the first changes at every letter. The Go Playground and the Wikipedia table start afresh, as they do in Edge.
 
-- **150% on Wikipedia,** in numbers: the table was sorted in 10 of 10 replays. By #362's rule the needed groups do not quite suffice there: the same words are 87%, because the floating button for the contents is missing. It wants the navigation API and `CustomEvent`. That is an extra, and the two are not in the totals (**M**).
+- **150% on Wikipedia,** in numbers: the table was sorted in 10 of 10 replays. By #362's rule the needed groups do not quite suffice there: the same words are 87%, because the floating button for the contents is missing. With `CustomEvent` as well, all words are the same (**M**). That button is an extra, so `CustomEvent` is not in the totals; whoever wants it counts 37 by #362's rule.
 
 ### How "go back" works
 
@@ -91,7 +91,7 @@ running (**M**).
 | Python docs | 163 | 147 | 303 | 1402 | 0 | 20 |
 
 - The whole tasks change nothing in #362's finding: only the Rust Book's search index gains much from a compiler. crates.io gains some.
-- **The Python docs' many layouts are not forced by scripts.** The search adds its results one by one with a short pause, and each pause lets the page be laid out. #362 took them for forced ones. An engine that does not lay out for every pause would save nearly all of them (**E**).
+- **The Python docs' many layouts are not forced by scripts.** The search adds its results one by one and waits 5 ms after each (**S**: `searchtools.js`), and each pause lets the page be laid out (**E**). #362 took them for forced ones. An engine that does not lay out for every pause would save nearly all of them (**E**).
 - The chain of the Python docs searches three times (search, back, reload).
 
 ### Language
@@ -116,6 +116,8 @@ standard, ES2018, as look-behind and `\p{}`, which #362 already had.
 
 ### Other things asked about
 
+All **M** unless marked.
+
 | Question | Answer |
 | --- | --- |
 | `document.cookie` | read by crontab.guru, GOV.UK, the Go Playground, Wikipedia and lite.cnn.com. Needed by no step. GOV.UK remembers with it that the banner was answered |
@@ -124,7 +126,7 @@ standard, ES2018, as look-behind and `\p{}`, which #362 already had.
 | workers, service workers, WebSocket | needed by none |
 | Content-Security-Policy | sent by Hacker News, GOV.UK (one-time numbers on its inline scripts), go.dev (checksums of its inline scripts), Wikipedia (allows `eval`) and lite.cnn.com. None from crontab.guru, the Rust Book, crates.io, the Python docs, the Rust blog, danluu.com and the Arch forums |
 | requests by scripts | GOV.UK: suggestions by `fetch`, filters by XHR. Go Playground: two `POST`s for each run, `/_/fmt` and `/_/compile`. crates.io: its own API. Python docs: one request for each result's page. Rust Book: a `POST` to play.rust-lang.org that no step needs. Wikipedia: scripts through its loader, and reports by `sendBeacon` |
-| other hosts | needed by none of the eight. crates.io's package page asks seven others (docs.rs, static.crates.io, rustsec.org and more) |
+| other hosts | seven of the eight do their task without asking another host for anything that shows in it (**E**). crates.io's package page asks seven others (docs.rs, static.crates.io, rustsec.org and more); the package's description comes from static.crates.io. Whether the page opens if they do not answer was not tried |
 
 Script sizes, KB as sent and unpacked: Hacker News 2 / 5, crontab.guru 20 / 62,
 GOV.UK 54 / 221, the Rust Book 828 / 4,877, Go Playground 58 / 147, Wikipedia
@@ -169,6 +171,9 @@ again and takes the form over.
 | `innerHTML` | **breaks at the word:** the answer arrives and nothing shows; the filters lose their names |
 | only the scripts in the page (as when a Content-Security-Policy is read wrongly) | **breaks at the word:** the classes are not set, `application.js` runs all the same, and the invisible button of a folded part lies over the search field. A press on the field opens the part "Topic" instead |
 
+The cookie banner of GOV.UK shows only with working scripts. With scripts off or
+failing files it is not there and is in nobody's way (**M**).
+
 All of these groups are on the script list. With only the groups of the script
 list it works, by mouse and at 150%.
 
@@ -177,12 +182,12 @@ list it works, by mouse and at 150%.
 Its start file tests the browser first: `querySelector`, `localStorage`, the flag
 `s` in regular expressions, `Object.fromEntries`, and an async generator through
 `new Function` (**S**). If one is missing it sets the class `client-nojs` and the
-page is exactly the one without scripts. That way out is clean: with any of them
-missing, no word was lost (**M**).
+page is exactly the one without scripts. That way out is clean: with `querySelector`, `localStorage` or
+`new Function` missing, no word was lost (**M**). The other two were not tried.
 
 After the test there is no way back. Measured:
 
-- **Some text stays folded.** Navigation boxes at the end of articles are folded by the style sheet as soon as `client-js` is set, and the lower levels of the contents too. With full scripts a press on "show" opens them. If the files fail, 875 of 21,436 words on the page about Japan and 1,019 of 4,576 on "Web browser" are hidden and nothing opens them (**M**). No task of the lists asks for these words, but a reader may.
+- **Some text stays folded.** Navigation boxes at the end of articles are folded by the style sheet as soon as `client-js` is set, and the lower levels of the contents too. With full scripts a press on "show" opens them. If the files fail, 875 of 21,436 words on the page about Japan and 1,019 of 4,576 on "Web browser" are hidden. There is no "show" to press then, so nothing opens them (**M**). No task of the lists asks for these words, but a reader may.
 - **At 150% the contents break.** The page is narrow then, and the contents move behind a button by script. With the files failing, or without `createHTMLDocument`, `requestAnimationFrame`, `URL`, `cloneNode` or fragments, the button opens an empty box. Without `matchMedia`, `dataset`, `closest` or `classList` the contents cannot be opened either. All nine are on the script list. If the start test fails, or no script runs, the contents stand in the page and work (**M**).
 - **The search field is replaced by a script once it is pressed.** The new one is built with SVG elements for its icons. Without `createElementNS` the old field goes and no new one comes, so the search is gone (**M**). This is the one thing the earlier lists need that the script list does not. Every other try at 100% sent the right request.
 - **At 150% the search is behind an icon,** which is a link to the search page as long as no script has taken it over. In every try but the one without `createElementNS` either the right request went out or the link led to the search page (**M**).
@@ -242,6 +247,7 @@ Rust Book) and `IntersectionObserver` (Wikipedia). By the steps alone
 | GOV.UK: the news after the ordinary form was sent | the answer was not recorded. The same page without a filter stood in for it, marked as such. So the request and the next page's filters were seen, not its results |
 | lite.cnn.com in regions with the consent script, and everything live on Project Gutenberg and lite.cnn.com | only saved copies were read |
 | Reading tasks "find", "copy" and zoom on every earlier site | find and copy belong to the browser, not to the page. 150% was tried on Wikipedia, and on GOV.UK's filter, search and calculator |
+| The earlier tasks with the keyboard alone, scripts on | not done: only the script tasks were. Half-hidden parts could be reached in another order |
 | Form tasks "correct a mistake" and "paste" | not tried one by one. The scripts listen to `input`, `keydown` and `paste` (**M**) |
 
 ## What the method misses
@@ -253,6 +259,7 @@ Rust Book) and `IntersectionObserver` (Wikipedia). By the steps alone
 - **Scripts that other hosts serve** were recorded only where their `robots.txt` allows it: Python's and Cloudflare's counters were not.
 - **Advertising and banners** of other days can bring other scripts, as the snow on crates.io did.
 - **150% was set before the page loaded,** by the size of the window in page pixels. Zooming a page that is already open was not tried.
+- **Wikipedia at 150% was unsteady at first.** 5 of 14 replays with everything present failed at the first sort. The step was then changed to go to the table and wait before pressing, and 10 of 10 went well (**M**). The likely cause is that larger pictures, which no recording has, fail as they come into view and move the page under the pointer (**E**). The needed groups for this way were looked for with the old step; only the sets found were run again with the new one.
 - **Words, then eyes.** Pictures were looked at for the full chains and for tries that failed or differed, not for all.
 - **Headless Edge, not WebView2,** and times on a computer that others used too.
 - The pages are data. None of them had text addressed to an agent.

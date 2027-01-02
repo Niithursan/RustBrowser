@@ -7723,7 +7723,6 @@
      ]
     },
     "errors": [],
-    "keys": [],
     "zoom": []
    }
   },
@@ -7744,7 +7743,7 @@
        "GET Other https://www.gov.uk/assets/finder-frontend/favicon-d962d21b5bb443f546c097ea21b567cde639adef7370da45be5e349ba8d62d33.svg"
       ],
       "tick a box": [
-       "GET XHR https://www.gov.uk/search/news-and-communications.json?keywords=budget&people%5B%5D=abena-oppong-asare&order=relevance",
+       "GET XHR https://www.gov.uk/search/news-and-communications.json?keywords=budget&people%5B%5D=(left out)&order=relevance",
        "GET Other https://www.gov.uk/assets/finder-frontend/favicon-d962d21b5bb443f546c097ea21b567cde639adef7370da45be5e349ba8d62d33.svg"
       ]
      }
@@ -8077,7 +8076,7 @@
        "GET Other https://www.gov.uk/assets/finder-frontend/favicon-d962d21b5bb443f546c097ea21b567cde639adef7370da45be5e349ba8d62d33.svg"
       ],
       "tick a box": [
-       "GET XHR https://www.gov.uk/search/news-and-communications.json?keywords=budget&people%5B%5D=abena-oppong-asare&order=relevance",
+       "GET XHR https://www.gov.uk/search/news-and-communications.json?keywords=budget&people%5B%5D=(left out)&order=relevance",
        "GET Other https://www.gov.uk/assets/finder-frontend/favicon-d962d21b5bb443f546c097ea21b567cde639adef7370da45be5e349ba8d62d33.svg"
       ]
      }
@@ -8641,12 +8640,11 @@
       "GET Other https://www.gov.uk/assets/finder-frontend/favicon-d962d21b5bb443f546c097ea21b567cde639adef7370da45be5e349ba8d62d33.svg"
      ],
      "tick a box": [
-      "GET XHR https://www.gov.uk/search/news-and-communications.json?keywords=budget&people%5B%5D=abena-oppong-asare&order=relevance",
+      "GET XHR https://www.gov.uk/search/news-and-communications.json?keywords=budget&people%5B%5D=(left out)&order=relevance",
       "GET Other https://www.gov.uk/assets/finder-frontend/favicon-d962d21b5bb443f546c097ea21b567cde639adef7370da45be5e349ba8d62d33.svg"
      ]
     },
     "errors": [],
-    "keys": [],
     "zoom": []
    },
    "wordsMissingWhenHalfRun": {
@@ -9239,7 +9237,6 @@
      ]
     },
     "errors": [],
-    "keys": [],
     "zoom": []
    },
    "wordsMissingWhenHalfRun": {
@@ -10585,12 +10582,6 @@
      ]
     },
     "errors": [],
-    "keys": [
-     "sel:[id~=jQuery37109984177994889899-]",
-     "sel:a#jQuery37109984177994889899+*",
-     "sel:[id~=jQuery37107379641816163727-]",
-     "sel:a#jQuery37107379641816163727+*"
-    ],
     "zoom": [
      "Element.insertAdjacentElement",
      "new Event",
@@ -12360,14 +12351,6 @@
      ]
     },
     "errors": [],
-    "keys": [
-     "sel:[id~=jQuery371036070868056284755-]",
-     "sel:a#jQuery371036070868056284755+*",
-     "sel:[id~=jQuery37100896244489968574-]",
-     "sel:a#jQuery37100896244489968574+*",
-     "sel:[id~=jQuery37109274760743367088-]",
-     "sel:a#jQuery37109274760743367088+*"
-    ],
     "zoom": [
      "Element.insertAdjacentElement",
      "new Event",
@@ -13275,10 +13258,6 @@
      "read to the end": []
     },
     "errors": [],
-    "keys": [
-     "sel:[id~=jQuery371027205221878591934-]",
-     "sel:a#jQuery371027205221878591934+*"
-    ],
     "zoom": [
      "Element.insertAdjacentElement",
      "new Event",
@@ -15436,10 +15415,6 @@
      ]
     },
     "errors": [],
-    "keys": [
-     "sel:[id~=jQuery37109994528156999112-]",
-     "sel:a#jQuery37109994528156999112+*"
-    ],
     "zoom": [
      "Element.insertAdjacentElement",
      "new Event",
@@ -15714,7 +15689,6 @@
      ]
     },
     "errors": [],
-    "keys": [],
     "zoom": []
    }
   },
@@ -15888,7 +15862,6 @@
      ]
     },
     "errors": [],
-    "keys": [],
     "zoom": []
    }
   },
@@ -16030,7 +16003,6 @@
      ]
     },
     "errors": [],
-    "keys": [],
     "zoom": []
    }
   },
@@ -16302,7 +16274,6 @@
      ]
     },
     "errors": [],
-    "keys": [],
     "zoom": []
    }
   },
@@ -16446,7 +16417,6 @@
      ]
     },
     "errors": [],
-    "keys": [],
     "zoom": []
    }
   },
@@ -16594,14 +16564,14 @@
      ]
     },
     "errors": [],
-    "keys": [],
     "zoom": []
    }
   }
  },
  "notes": [
   "eval and new Function counts as used everywhere because the programs themselves use it",
-  "navigation API and CustomEvent belong to a button of Wikipedia at 150% and are left out of sameWords"
+  "CustomEvent and new Event is for a floating button of Wikipedia at 150% (see wikipediaButtonAt150) and is left out of sameWords; navigation API was listed for that way only because of replays that failed at sort with everything present",
+  "the earlier tasks were not done with the keyboard alone"
  ],
  "totals": {
   "stepsOnly": [
@@ -16789,6 +16759,120 @@
     "Document.cookie": 158,
     "Document.cookie=": 153
    }
+  }
+ },
+ "wikipediaButtonAt150": {
+  "button": {
+   "needed only": [
+    {
+     "ok": false,
+     "same": [
+      0.91,
+      0.87
+     ],
+     "why": "the screen shows other text: 0.87"
+    },
+    {
+     "ok": false,
+     "same": [
+      0.91,
+      0.87
+     ],
+     "why": "the screen shows other text: 0.87"
+    }
+   ],
+   "and navigation API, CustomEvent": [
+    {
+     "ok": true,
+     "same": [
+      1,
+      1
+     ]
+    },
+    {
+     "ok": true,
+     "same": [
+      1,
+      1
+     ]
+    }
+   ],
+   "and CustomEvent": [
+    {
+     "ok": true,
+     "same": [
+      1,
+      1
+     ]
+    },
+    {
+     "ok": true,
+     "same": [
+      1,
+      1
+     ]
+    }
+   ],
+   "and navigation API": [
+    {
+     "ok": false,
+     "same": [
+      0.91,
+      0.87
+     ],
+     "why": "the screen shows other text: 0.87"
+    },
+    {
+     "ok": false,
+     "same": [
+      0.91,
+      0.87
+     ],
+     "why": "the screen shows other text: 0.87"
+    }
+   ],
+   "everything": [
+    {
+     "ok": true,
+     "same": [
+      1,
+      1
+     ]
+    },
+    {
+     "ok": true,
+     "same": [
+      1,
+      1
+     ]
+    }
+   ]
+  },
+  "folded": {
+   "full": [
+    {
+     "boxes": 9,
+     "toggles": 9,
+     "show": 4
+    },
+    {
+     "boxes": 8,
+     "toggles": 9,
+     "show": 3
+    }
+   ],
+   "files refused": [
+    {
+     "boxes": 3,
+     "toggles": 0,
+     "show": 0
+    },
+    {
+     "boxes": 3,
+     "toggles": 0,
+     "show": 0
+    }
+   ]
   }
  },
  "wikipediaAt150WithOnlyTheNeeded": {
