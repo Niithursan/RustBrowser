@@ -1,6 +1,6 @@
 //! Content-only everyday tools. No global input, printers, saved PDFs or real profile.
 //! Native API/IPC checks complement the separately recorded real-keyboard GUI checks.
-use super::*;
+use super::{windows_validation::STALLED, *};
 use std::sync::{Arc, Mutex};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::{BOOL, Interface};
@@ -116,13 +116,14 @@ impl Probe {
         if self.phase == 100 {
             return Ok(());
         }
-        if self.started.elapsed() > Duration::from_secs(90) {
+        // Room for several stalled steps; the limit for one step comes below.
+        if self.started.elapsed() > STALLED * 4 {
             return Err(format!("Page tools timed out at {}", self.phase));
         }
         if self.last_phase != self.phase {
             self.last_phase = self.phase;
             self.step = Instant::now();
-        } else if self.step.elapsed() > Duration::from_secs(15) {
+        } else if self.step.elapsed() > STALLED {
             // Say where the active tab was, so a CI failure explains itself.
             let state = self
                 .app
