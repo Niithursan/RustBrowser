@@ -28,16 +28,24 @@ async function record(t, log, asked, blocked) {
   return { open: () => reqs.size, done: () => Promise.all(jobs) };
 }
 
+// Wikipedia asks for its script modules in bundles, and which ones it bundles depends on what is there already. A bundle that
+// was not recorded is put together from the modules in the recordings; res.misses names the modules that no recording has.
+const START = /(?=mw\.loader\.impl\(function\(\)\{return\[")/;
+export const unpack = list => list.split('|').flatMap(g => { const dot = g.lastIndexOf('.', g.includes(',') ? g.indexOf(',') : g.length); if (!g.includes(',')) return [g]; const head = dot < 0 ? '' : g.slice(0, dot + 1); return g.slice(head.length).split(',').map(x => head + x); });
+function bundles(log) { const at = new Map(); for (const e of log) if (e.type === 'Script' && e.status === 200 && /load\.php/.test(e.url) && !/only=/.test(e.url)) for (const p of Buffer.from(e.body || '', e.b64 ? 'base64' : 'utf8').toString().split(START)) { const m = /^mw\.loader\.impl\(function\(\)\{return\["([^@"]+)@/.exec(p); if (m) at.set(m[1], p); } return at; }
+
 // From the recording. A page that is not in it is answered with 204, so the page that asked stays.
 const bare = u => u.split(/[?#]/)[0];
-export async function replay(t, log, misses, asked, patch) {
-  const all = log.filter(e => e.status && e.method && !e.lost), at = new Map(); let open = 0;
+export async function replay(t, log, misses, asked, patch, stand) {
+  const all = log.filter(e => e.status && e.method && !e.lost), at = new Map(), modules = all.some(e => /load\.php/.test(e.url)) ? bundles(all) : null; let open = 0;
+  const bundle = u => { if (!modules || !/load\.php\?/.test(u) || /[?&]only=/.test(u)) return null; const want = unpack(new URL(u).searchParams.get('modules') || ''), no = want.filter(m => !modules.has(m)); if (no.length) misses.push('modules ' + no.join()); return { type: 'Script', url: u, status: 200, headers: { 'content-type': 'text/javascript; charset=utf-8' }, body: want.map(m => modules.get(m) || '').join('') + (no.length ? `mw.loader.state(${JSON.stringify(Object.fromEntries(no.map(m => [m, 'missing'])))});` : '') }; };
+  const standIn = (u, type) => { if (type !== 'Document' || !stand?.test.test(u)) return null; const e = all.find(e => e.type === 'Document' && e.url === stand.from), b = Buffer.from(e.body, e.b64 ? 'base64' : 'utf8').toString(); misses.push('stand-in for ' + u); return { ...e, b64: false, body: b.replace(/<head[^>]*>/i, '$&<meta name="stand-in">') }; };
   const pick = (k, l) => { if (!l.length) return null; const i = at.get(k) || 0; at.set(k, i + 1); return l[Math.min(i, l.length - 1)]; };
   const index = new Map(); for (const e of all) for (const k of [e.method + ' ' + e.url.split('#')[0], e.method + ' ~' + bare(e.url)]) index.has(k) ? index.get(k).push(e) : index.set(k, [e]);
   const find = (m, u, post) => { const k = m + ' ' + u, l = index.get(k) || (/load\.php|\/search|\/crates\/|\.html\?/.test(u) ? [] : index.get(m + ' ~' + bare(u))) || []; if (post) { const same = l.filter(e => e.post === post); if (same.length) return same[0]; } return pick(k, l); };
   await t.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
   t.on('Fetch.requestPaused', async p => { open++; const requestId = p.requestId, u = p.request.url.split('#')[0], m = p.request.method; asked.push({ m, u: p.request.url, type: p.resourceType, post: p.request.postData });
-    const origin = p.request.headers.Origin || p.request.headers.origin, e = /^(data|blob):/.test(u) ? null : find(m, u, p.request.postData);
+    const origin = p.request.headers.Origin || p.request.headers.origin, e = /^(data|blob):/.test(u) ? null : find(m, u, p.request.postData) || (m === 'GET' ? bundle(u) || standIn(u, p.resourceType) : null);
     try {
       if (/^(data|blob):/.test(u)) await t.send('Fetch.continueRequest', { requestId });
       else if (!e && m === 'OPTIONS') await t.send('Fetch.fulfillRequest', { requestId, responseCode: 204, responseHeaders: [['access-control-allow-origin', origin || '*'], ['access-control-allow-credentials', 'true'], ['access-control-allow-methods', 'GET,POST,PUT,PATCH,DELETE'], ['access-control-allow-headers', p.request.headers['Access-Control-Request-Headers'] || '*']].map(([name, value]) => ({ name, value })) });
@@ -85,7 +93,7 @@ export async function visit(b, name, { live = false, scripts = true, probe = fal
   if (!live) for (const r of site.also || []) log.push(...JSON.parse(fs.readFileSync(file(REC, r + '.json'))).filter(e => /load\.php/.test(e.url || '') && !log.some(x => x.url === e.url)));
   const res = { name, variant, done: [], same: [], words: [], moves: [], times: [] };
   try {
-    const net = live ? await record(t, log, asked, blocked) : await replay(t, log, misses, asked, patch);
+    const net = live ? await record(t, log, asked, blocked) : await replay(t, log, misses, asked, patch || site.patch, site.stand);
     let loaded = false; t.on('Page.loadEventFired', () => { loaded = true; });
     t.on('Page.frameNavigated', p => { if (!p.frame.parentId) res.moves.push(p.type + ' ' + p.frame.url.slice(0, 160)); });
     t.on('Page.navigatedWithinDocument', p => res.moves.push('within ' + (p.navigationType || '') + ' ' + p.url.slice(0, 160)));
@@ -98,7 +106,9 @@ export async function visit(b, name, { live = false, scripts = true, probe = fal
     const h = hands(t, asked); if (shot) await picture(t, `${name}${variant}.${shot}.0.png`); if (time) res.times.push({ step: 'open', ...await metrics(t) });
     res.start = await t.look(all ? ALLWORDS : WORDS).catch(() => []); let i = 0;
     for (const s of site.steps.slice(0, upTo)) { i++; const before = asked.length;
-      try { if (live && site.slow && s.page) await sleep(site.slow); await (variant === 'keys' && s.keys || s.do)(h); await h.until(variant && s['done_' + variant] || s.done, without || patch ? 7000 : 12000); await settle(net, () => true, 450, 8000);
+      try { if (live && site.slow && s.page) await sleep(site.slow); await (variant && s[variant] || s.do)(h); await h.until(variant && s['done_' + variant] || s.done, without || patch ? 7000 : 12000); await settle(net, () => true, 450, 8000);
+        // It has to last: crates.io showed a package for a moment and then an error page.
+        { const test = variant && s['done_' + variant] || s.done; if (!live && !(test instanceof RegExp) && !await t.look(test)) throw new Error('it did not last: ' + test.slice(0, 120)); }
         if (like && judge) { const end = Date.now() + 5000; for (;;) { const same = alike(like[i - 1], await t.look(WORDS)); res.same[i - 1] = +same.toFixed(2); if (same >= 0.9) break; if (Date.now() > end) throw new Error('the screen shows other text: ' + same.toFixed(2)); await sleep(250); } }
         res.done.push(s.n); } catch (e) { res.failed = s.n; res.why = String(e.message).slice(0, 220); }
       res.words.push(await t.look(all ? ALLWORDS : WORDS).catch(() => [])); if (time) res.times.push({ step: s.n, ...await metrics(t) }); (res.requests ||= {})[s.n] = asked.slice(before).filter(a => !/^(data|blob)/.test(a.u) && !/^(Image|Font|Stylesheet)$/.test(a.type)).map(a => `${a.m} ${a.type} ${a.u.slice(0, 150)}`);

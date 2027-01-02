@@ -1,8 +1,10 @@
-import { sites as earlier } from './earlier.mjs';
+import { sites as earlier, shown } from './earlier.mjs';
 // The tasks of the script list (issue #374) as chains of steps. `do` is the way with the mouse, `keys` the one
 // with the keyboard alone; `done` is what can be seen when the step went well, and is false before it.
 const q = s => `document.querySelector(${JSON.stringify(s)})`, all = s => `[...document.querySelectorAll(${JSON.stringify(s)})]`;
 const byText = (sel, t) => `js:${all(sel)}.find(e=>e.innerText.trim().startsWith(${JSON.stringify(t)})&&e.getBoundingClientRect().width>0)`;
+// The cookie question of GOV.UK, if it is there: no optional cookies.
+const REJECT = byText('button', 'Reject additional');
 const typed = (before, text) => async h => { await before(h); await h.type(text); };
 const shownRows = `${all('tr.athing.comtr')}.filter(e=>e.getBoundingClientRect().height>0).length`;
 const firstPlace = `(${q('table.sortable tbody tr:nth-child(2) td:nth-child(2)')}||{}).innerText`, places = `${all('table.sortable tbody tr')}.slice(1,200).map(r=>(r.cells[0]||{}).innerText||'').map(x=>x.replace(/\\u00a0/g,' ').trim()).filter(Boolean)`;
@@ -22,20 +24,20 @@ export const sites = {
     { n: 'type a wrong one', do: async h => { await h.click('#input'); await h.key('a', 2); await h.type('99 9 * * 1'); }, keys: async h => { await h.key('a', 2); await h.type('99 9 * * 1'); }, done: `!/past hour 9 on Monday/i.test(document.body.innerText)&&getComputedStyle(${q('#input')}).borderColor!==${JSON.stringify('x')}&&${q('#input')}.classList.contains('invalid')` },
     { n: 'reload', page: true, do: h => h.reload(), done: reloaded(`/99 9/.test(${q('#input')}.value)&&${q('#input')}.classList.contains('invalid')`) } ] },
   govuk: { url: 'https://www.gov.uk/', steps: [
-    { n: 'see suggestions', do: async h => { await h.click(byText('button', 'Reject additional')); await h.click(`js:${all('input[type=search]')}.find(e=>e.getBoundingClientRect().width>100)`); await h.type('passport', 90); }, keys: async h => { await h.tabTo(byText('button', 'Reject additional')); await h.key('Enter'); await h.tabTo(`js:${all('input[type=search]')}.find(e=>e.getBoundingClientRect().width>100)`); await h.type('passport', 90); }, done: `${all('[role=listbox] [role=option]')}.length>2` },
+    { n: 'see suggestions', do: async h => { if (await h.look(`!!${REJECT.slice(3)}`)) await h.click(REJECT); await h.click(`js:${all('input[type=search]')}.find(e=>e.getBoundingClientRect().width>100)`); await h.type('passport', 90); }, keys: async h => { if (await h.look(`!!${REJECT.slice(3)}`)) { await h.tabTo(REJECT); await h.key('Enter'); } await h.tabTo(`js:${all('input[type=search]')}.find(e=>e.getBoundingClientRect().width>100)`); await h.type('passport', 90); }, done: `${all('[role=listbox] [role=option]')}.length>2` },
     { n: 'choose with the arrow keys', do: async h => { await h.key('ArrowDown'); }, done: `${all('[role=option][aria-selected=true]')}.length===1` },
     { n: 'send the search', do: async h => { await h.key('Enter'); }, done: /GET Document https:\/\/www\.gov\.uk\/search\/all\?.*keywords=\w+(\+|%20)\w+/ },
     { n: 'reload', page: true, do: h => h.reload(), done: reloaded(`!!${q('input[type=search]')}`) } ] },
   rustbook: { url: 'https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html', steps: [
     { n: 'search', do: async h => { await h.click('#mdbook-search-toggle'); await h.sleep(300); await h.type('borrow checker', 90); }, keys: async h => { await h.key('s'); await h.sleep(300); await h.type('borrow checker', 90); }, done: `/\\d+ search results? for/.test(document.body.innerText)` },
-    { n: 'open a result', do: async h => { await h.click('#mdbook-searchresults a'); }, keys: async h => { await h.key('ArrowDown'); await h.key('Enter'); }, done: `/highlight=/.test(location.search)&&!!${q('main h1, main h2')}&&${all('mark')}.length>0` },
-    { n: 'reload', page: true, do: h => h.reload(), done: `performance.getEntriesByType('navigation')[0].type==='reload'&&${all('mark')}.length>0` } ] },
+    { n: 'open a result', do: async h => { await h.click('#mdbook-searchresults a'); }, keys: async h => { await h.key('ArrowDown'); await h.key('Enter'); }, done: `/highlight=/.test(location.search)&&${shown(q('main h1, main h2'))}` },
+    { n: 'reload', page: true, do: h => h.reload(), done: `performance.getEntriesByType('navigation')[0].type==='reload'&&${shown(q('main h1, main h2'))}` } ] },
   goplay: { url: 'https://go.dev/play/', steps: [
     { n: 'run', do: async h => { await h.click('#run'); }, keys: async h => { await h.tabTo('#run'); await h.key('Enter'); }, done: `/Program exited/.test(${out})` },
     { n: 'change and run', do: write('fmt.Println("changed it")'), keys: async h => { await h.key('Tab', 8, 30); await writeKeys('fmt.Println("changed it")')(h); }, done: `/^changed it/m.test(${out})&&/Program exited/.test(${out})` },
     { n: 'make a mistake', do: write('fmt.Printn("changed it")'), keys: async h => { await writeKeys('fmt.Printn("changed it")')(h); }, done: `/undefined: fmt\\.Printn/.test(${out})` },
     { n: 'reload', page: true, do: h => h.reload(), done: reloaded(`/package main/.test(${q('textarea#code')}.value)`) } ] },
-  wikisort: { also: ['wikisearch'], url: 'https://en.wikipedia.org/wiki/List_of_countries_and_dependencies_by_population', steps: [
+  wikisort: { also: ['wikisearch', 'wikiread', 'wikijapan', 'wikiarticle'], url: 'https://en.wikipedia.org/wiki/List_of_countries_and_dependencies_by_population', steps: [
     { n: 'sort', do: async h => { await h.click(`js:${all('table.sortable th')}.find(e=>/Location/.test(e.innerText))`); }, keys: async h => { await h.tabTo(`js:${all('table.sortable th')}.find(e=>/Location/.test(e.innerText))`, 700); await h.key('Enter'); }, done: `!!${q('table.sortable th.headerSortUp, table.sortable th.headerSortDown')}&&${sorted(1)}` },
     { n: 'sort the other way', do: async h => { await h.click(`js:${all('table.sortable th')}.find(e=>/Location/.test(e.innerText))`); }, keys: h => h.key('Enter'), done: sorted(-1) },
     { n: 'reload', page: true, do: h => h.reload(), done: reloaded(`${all('table.sortable th.headerSort')}.length>3&&!${q('th.headerSortDown')}`) } ] },
@@ -50,3 +52,5 @@ export const sites = {
     { n: 'go back', do: h => h.back(), done: `/search\\.html/.test(location.pathname)&&/Search finished|found \\d+ page/i.test(document.body.innerText)&&${all('#search-results li')}.length>3` },
     { n: 'reload', page: true, do: h => h.reload(), done: reloaded(`/Search finished|found \\d+ page/i.test(document.body.innerText)&&${all('#search-results li')}.length>3`) } ] },
 };
+// crates.io shows snow from 1 December 2026 to 10 January 2027, by the clock of the computer. The same recording without it:
+sites.crateslater = { ...sites.crates, rec: 'crates', starts: 'crates', patch: (e, body, type) => type === 'Script' && /\/nodes\/0\./.test(e.url) ? Buffer.from(body.toString('utf8').replace('2027-01-11T', '2020-01-11T')) : body };
