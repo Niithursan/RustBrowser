@@ -14,7 +14,7 @@ A password that is put into a field can be read by everything that runs in the p
 
 ## Consequences
 
-- A site whose sign-in form leads to a related host, or sends the password in an address, needs the password typed. None of the sign-in forms seen so far does; the one of Hacker News was not seen. If the owner's trial (#387) shows something else, this record is corrected.
+- A site whose sign-in form leads to a related host, or sends the password in an address, needs the password typed. None of the sign-in forms of the four sites on the form list does; the one of Hacker News, not seen when this was decided, was read in the owner's trial (#387).
 - A redirect with 307 or 308 is followed with a saved password only within the exact site, more strictly than decision record 0016 has it for other forms.
 - The browser keeps which login was chosen, not its password, and reads the store when the form is sent.
 - Some dangers stay. A page process that was taken over says which field is the password and where on the site the form goes, so it can have the password sent into the wrong field of the same site, such as a public comment, or one whose contents the site shows again. The network process sees the password as it passes through. A typed password is in the page process from the first key.

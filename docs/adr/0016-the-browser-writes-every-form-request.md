@@ -23,4 +23,4 @@ Forms let a page cause requests that change something, and a page process that w
 - The list of a tab has to hold more than addresses: the answers to the latest `POST`s, kept in memory for Back. What was sent is kept in memory only while its answer shows, for Reload, which asks first. Neither is ever written to disk.
 - A page that answers a `POST` may forward by itself once within its site and related hosts, because some sites answer a sign-in so. Every other forward still asks.
 - Of a site's Content Security Policy only `form-action` is followed.
-- No finished sign-in had been seen when this was decided. If the owner's trial (#387) shows something else, this record is corrected.
+- No finished sign-in had been seen when this was decided. In the owner's trial (#387) signing in worked in Edge without scripts on Hacker News and LWN, but nobody saw the redirects that follow the password, and the Arch Linux forums and SourceHut were not tried. The own engine's first real sign-ins have to check this. If they show something else, this record is corrected.
