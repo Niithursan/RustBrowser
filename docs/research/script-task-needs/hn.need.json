@@ -1,0 +1,152 @@
+{
+ "name": "hn",
+ "need": [
+  "URL",
+  "innerHTML"
+ ],
+ "gone": [
+  "WebAssembly",
+  "WebGL",
+  "canvas 2D",
+  "audio and media",
+  "service worker",
+  "shared worker",
+  "worker",
+  "WebSocket",
+  "EventSource",
+  "BroadcastChannel",
+  "IndexedDB",
+  "Cache storage",
+  "locks",
+  "sendBeacon",
+  "clipboard",
+  "client hints",
+  "network information",
+  "notifications",
+  "trusted types",
+  "view transitions",
+  "web animations",
+  "navigation API",
+  "scheduler",
+  "popover",
+  "dialog",
+  "visualViewport",
+  "document.fonts",
+  "PerformanceObserver",
+  "performance entries",
+  "performance.now",
+  "crypto.subtle",
+  "crypto random",
+  "streams",
+  "structuredClone",
+  "FinalizationRegistry and WeakRef",
+  "SharedArrayBuffer and Atomics",
+  "Blob and object URLs",
+  "FormData",
+  "DOMParser",
+  "createHTMLDocument",
+  "tree walkers",
+  "ranges and selection",
+  "execCommand",
+  "shadow DOM",
+  "custom elements",
+  "constructed style sheets",
+  "style sheet rules",
+  "CSS.supports and CSS.escape",
+  "IntersectionObserver",
+  "ResizeObserver",
+  "MutationObserver",
+  "requestIdleCallback",
+  "MessageChannel and postMessage",
+  "queueMicrotask",
+  "requestAnimationFrame",
+  "Intl",
+  "text encoding",
+  "AbortController",
+  "base64",
+  "eval and new Function",
+  "Proxy",
+  "WeakMap and WeakSet",
+  "pointer events",
+  "session storage",
+  "local storage",
+  "document.cookie",
+  "matchMedia",
+  "getComputedStyle",
+  "sizes and places of boxes",
+  "scrolling by scripts",
+  "elementFromPoint",
+  "history.pushState and replaceState",
+  "CustomEvent and new Event",
+  "XMLHttpRequest",
+  "fetch",
+  "URLSearchParams",
+  "SVG elements by script",
+  "template element",
+  "insertAdjacentHTML",
+  "append, prepend, before, after, replaceWith",
+  "dataset",
+  "closest and matches",
+  "cloneNode and importNode",
+  "fragments",
+  "setInterval",
+  "classList",
+  "querySelector"
+ ],
+ "used": [
+  "eval and new Function",
+  "innerHTML"
+ ],
+ "look": {
+  "URL": {
+   "step": "collapse",
+   "why": "never: /more/.test(document.querySelector(\"a.togg\").innerText)&&[...document.querySelectorAll(\"tr.noshow,tr.co",
+   "alone": "fails alone at collapse",
+   "errors": [
+    "ReferenceError: URL is not defined"
+   ]
+  },
+  "innerHTML": {
+   "step": "collapse",
+   "why": "never: /more/.test(document.querySelector(\"a.togg\").innerText)&&[...document.querySelectorAll(\"tr.noshow,tr.co",
+   "alone": "fails alone at collapse",
+   "errors": []
+  }
+ },
+ "startOk": true,
+ "end": true,
+ "same": [
+  1,
+  1,
+  1
+ ],
+ "before": [
+  "URL",
+  "innerHTML"
+ ],
+ "variants": {
+  "keys": {
+   "full": true,
+   "ok": true,
+   "adds": []
+  },
+  "zoom": {
+   "full": true,
+   "ok": true,
+   "adds": []
+  }
+ },
+ "fullSteps": [
+  "collapse",
+  "open again",
+  "reload"
+ ],
+ "moves": [
+  "Navigation https://news.ycombinator.com/item?id=50990663",
+  "Navigation https://news.ycombinator.com/item?id=50990663"
+ ],
+ "hosts": [
+  "news.ycombinator.com"
+ ],
+ "dialogs": 0
+}

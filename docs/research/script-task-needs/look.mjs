@@ -1,0 +1,5 @@
+// node look.mjs NAME "js-steps": free looking at a recording; h and p (print) are in scope
+import fs from 'node:fs'; import { start, tab, sleep } from './cdp.mjs'; import { sites } from './tasks.mjs'; import { replay, hands, REC, OUT, file } from './chain.mjs';
+const [, , n, code, zoom] = process.argv; const b = await start({ offline: true }); const t = await tab(b, { zoom: +zoom || 1 }); const asked = [], misses = []; await replay(t, JSON.parse(fs.readFileSync(file(REC, (sites[n].rec || n) + '.json'))), misses, asked);
+await t.send('Page.navigate', { url: sites[n].url }); await sleep(3000); const h = hands(t, asked); const p = async x => console.log(JSON.stringify(await t.look(x))); const shot = async f => fs.writeFileSync(file(OUT, f), Buffer.from((await t.send('Page.captureScreenshot')).data, 'base64'));
+try { await new (Object.getPrototypeOf(async () => {}).constructor)('h', 'p', 'shot', 't', 'asked', code)(h, p, shot, t, asked); } catch (e) { console.log('ERR', e.message); } console.log('misses', misses.slice(0, 10), t.errors); await b.close(); process.exit(0);

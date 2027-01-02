@@ -1,0 +1,263 @@
+{
+ "name": "goplay",
+ "need": [
+  "createHTMLDocument",
+  "getComputedStyle",
+  "sizes and places of boxes",
+  "XMLHttpRequest",
+  "URL",
+  "closest and matches",
+  "cloneNode and importNode",
+  "fragments",
+  "classList",
+  "innerHTML",
+  "querySelector"
+ ],
+ "gone": [
+  "WebAssembly",
+  "WebGL",
+  "canvas 2D",
+  "audio and media",
+  "service worker",
+  "shared worker",
+  "worker",
+  "WebSocket",
+  "EventSource",
+  "BroadcastChannel",
+  "IndexedDB",
+  "Cache storage",
+  "locks",
+  "sendBeacon",
+  "clipboard",
+  "client hints",
+  "network information",
+  "notifications",
+  "trusted types",
+  "view transitions",
+  "web animations",
+  "navigation API",
+  "scheduler",
+  "popover",
+  "dialog",
+  "visualViewport",
+  "document.fonts",
+  "PerformanceObserver",
+  "performance entries",
+  "performance.now",
+  "crypto.subtle",
+  "crypto random",
+  "streams",
+  "structuredClone",
+  "FinalizationRegistry and WeakRef",
+  "SharedArrayBuffer and Atomics",
+  "Blob and object URLs",
+  "FormData",
+  "DOMParser",
+  "tree walkers",
+  "ranges and selection",
+  "execCommand",
+  "shadow DOM",
+  "custom elements",
+  "constructed style sheets",
+  "style sheet rules",
+  "CSS.supports and CSS.escape",
+  "IntersectionObserver",
+  "ResizeObserver",
+  "MutationObserver",
+  "requestIdleCallback",
+  "MessageChannel and postMessage",
+  "queueMicrotask",
+  "requestAnimationFrame",
+  "Intl",
+  "text encoding",
+  "AbortController",
+  "base64",
+  "eval and new Function",
+  "Proxy",
+  "WeakMap and WeakSet",
+  "pointer events",
+  "session storage",
+  "local storage",
+  "document.cookie",
+  "matchMedia",
+  "scrolling by scripts",
+  "elementFromPoint",
+  "history.pushState and replaceState",
+  "CustomEvent and new Event",
+  "fetch",
+  "URLSearchParams",
+  "SVG elements by script",
+  "template element",
+  "insertAdjacentHTML",
+  "append, prepend, before, after, replaceWith",
+  "dataset",
+  "setInterval"
+ ],
+ "used": [
+  "createHTMLDocument",
+  "ResizeObserver",
+  "eval and new Function",
+  "document.cookie",
+  "getComputedStyle",
+  "sizes and places of boxes",
+  "scrolling by scripts",
+  "XMLHttpRequest",
+  "fetch",
+  "URLSearchParams",
+  "URL",
+  "closest and matches",
+  "cloneNode and importNode",
+  "fragments",
+  "classList",
+  "innerHTML",
+  "querySelector"
+ ],
+ "look": {
+  "createHTMLDocument": {
+   "step": "run",
+   "why": "never: /Program exited/.test((document.querySelector(\"#output, .js-playgroundOutputEl, .Playground-output\")||d",
+   "alone": "fails alone at run",
+   "errors": [
+    "TypeError: E.implementation.createHTMLDocument is not a function",
+    "ReferenceError: $ is not defined",
+    "ReferenceError: jQuery is not defined"
+   ]
+  },
+  "getComputedStyle": {
+   "step": "run",
+   "why": "the screen shows other text: 0.61",
+   "alone": "fails alone at run",
+   "errors": [
+    "TypeError: t.getComputedStyle is not a function"
+   ]
+  },
+  "sizes and places of boxes": {
+   "step": "run",
+   "why": "the screen shows other text: 0.61",
+   "alone": "fails alone at run",
+   "errors": [
+    "ReferenceError: ResizeObserver is not defined"
+   ]
+  },
+  "XMLHttpRequest": {
+   "step": "run",
+   "why": "never: /Program exited/.test((document.querySelector(\"#output, .js-playgroundOutputEl, .Playground-output\")||d",
+   "alone": "fails alone at run",
+   "errors": [
+    "ReferenceError: ResizeObserver is not defined"
+   ]
+  },
+  "URL": {
+   "step": "run",
+   "why": "the screen shows other text: 0.61",
+   "alone": "fails alone at run",
+   "errors": [
+    "ReferenceError: URL is not defined"
+   ]
+  },
+  "closest and matches": {
+   "step": "run",
+   "why": "the screen shows other text: 0.75",
+   "alone": "fails alone at run",
+   "errors": [
+    "TypeError: item.closest is not a function",
+    "ReferenceError: ResizeObserver is not defined"
+   ]
+  },
+  "cloneNode and importNode": {
+   "step": "run",
+   "why": "never: /Program exited/.test((document.querySelector(\"#output, .js-playgroundOutputEl, .Playground-output\")||d",
+   "alone": "fails alone at run",
+   "errors": [
+    "TypeError: ce.cloneNode is not a function",
+    "ReferenceError: $ is not defined",
+    "ReferenceError: jQuery is not defined"
+   ]
+  },
+  "fragments": {
+   "step": "run",
+   "why": "never: /Program exited/.test((document.querySelector(\"#output, .js-playgroundOutputEl, .Playground-output\")||d",
+   "alone": "fails alone at run",
+   "errors": [
+    "TypeError: E.createDocumentFragment is not a function",
+    "ReferenceError: $ is not defined",
+    "ReferenceError: jQuery is not defined"
+   ]
+  },
+  "classList": {
+   "step": "run",
+   "why": "the screen shows other text: 0.36",
+   "alone": "fails alone at run",
+   "errors": [
+    "TypeError: Cannot read properties of undefined (reading 'contains')",
+    "TypeError: Cannot read properties of undefined (reading 'add')"
+   ]
+  },
+  "innerHTML": {
+   "step": "run",
+   "why": "never: /Program exited/.test((document.querySelector(\"#output, .js-playgroundOutputEl, .Playground-output\")||d",
+   "alone": "fails alone at run",
+   "errors": [
+    "ReferenceError: ResizeObserver is not defined"
+   ]
+  },
+  "querySelector": {
+   "step": "run",
+   "why": "the screen shows other text: 0.36",
+   "alone": "fails alone at run",
+   "errors": [
+    "TypeError: document.querySelector is not a function",
+    "TypeError: document.querySelectorAll is not a function"
+   ]
+  }
+ },
+ "startOk": true,
+ "end": true,
+ "same": [
+  1,
+  1,
+  1,
+  1
+ ],
+ "before": [
+  "createHTMLDocument",
+  "getComputedStyle",
+  "sizes and places of boxes",
+  "XMLHttpRequest",
+  "URL",
+  "closest and matches",
+  "cloneNode and importNode",
+  "fragments",
+  "classList",
+  "innerHTML",
+  "querySelector"
+ ],
+ "variants": {
+  "keys": {
+   "full": true,
+   "ok": true,
+   "adds": []
+  },
+  "zoom": {
+   "full": true,
+   "ok": true,
+   "adds": []
+  }
+ },
+ "fullSteps": [
+  "run",
+  "change and run",
+  "make a mistake",
+  "reload"
+ ],
+ "moves": [
+  "Navigation https://go.dev/play/",
+  "Navigation https://go.dev/play/"
+ ],
+ "hosts": [
+  "go.dev",
+  "fonts.googleapis.com",
+  "www.googletagmanager.com"
+ ],
+ "dialogs": 0
+}

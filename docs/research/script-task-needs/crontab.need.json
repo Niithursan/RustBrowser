@@ -1,0 +1,166 @@
+{
+ "name": "crontab",
+ "need": [
+  "requestAnimationFrame",
+  "history.pushState and replaceState"
+ ],
+ "gone": [
+  "WebAssembly",
+  "WebGL",
+  "canvas 2D",
+  "audio and media",
+  "service worker",
+  "shared worker",
+  "worker",
+  "WebSocket",
+  "EventSource",
+  "BroadcastChannel",
+  "IndexedDB",
+  "Cache storage",
+  "locks",
+  "sendBeacon",
+  "clipboard",
+  "client hints",
+  "network information",
+  "notifications",
+  "trusted types",
+  "view transitions",
+  "web animations",
+  "navigation API",
+  "scheduler",
+  "popover",
+  "dialog",
+  "visualViewport",
+  "document.fonts",
+  "PerformanceObserver",
+  "performance entries",
+  "performance.now",
+  "crypto.subtle",
+  "crypto random",
+  "streams",
+  "structuredClone",
+  "FinalizationRegistry and WeakRef",
+  "SharedArrayBuffer and Atomics",
+  "Blob and object URLs",
+  "FormData",
+  "DOMParser",
+  "createHTMLDocument",
+  "tree walkers",
+  "ranges and selection",
+  "execCommand",
+  "shadow DOM",
+  "custom elements",
+  "constructed style sheets",
+  "style sheet rules",
+  "CSS.supports and CSS.escape",
+  "IntersectionObserver",
+  "ResizeObserver",
+  "MutationObserver",
+  "requestIdleCallback",
+  "MessageChannel and postMessage",
+  "queueMicrotask",
+  "Intl",
+  "text encoding",
+  "AbortController",
+  "base64",
+  "eval and new Function",
+  "Proxy",
+  "WeakMap and WeakSet",
+  "pointer events",
+  "session storage",
+  "local storage",
+  "document.cookie",
+  "matchMedia",
+  "getComputedStyle",
+  "sizes and places of boxes",
+  "scrolling by scripts",
+  "elementFromPoint",
+  "CustomEvent and new Event",
+  "XMLHttpRequest",
+  "fetch",
+  "URLSearchParams",
+  "URL",
+  "SVG elements by script",
+  "template element",
+  "insertAdjacentHTML",
+  "append, prepend, before, after, replaceWith",
+  "dataset",
+  "closest and matches",
+  "cloneNode and importNode",
+  "fragments",
+  "setInterval",
+  "classList",
+  "innerHTML",
+  "querySelector"
+ ],
+ "used": [
+  "network information",
+  "PerformanceObserver",
+  "performance entries",
+  "Intl",
+  "eval and new Function",
+  "local storage",
+  "document.cookie",
+  "URL",
+  "innerHTML"
+ ],
+ "look": {
+  "requestAnimationFrame": {
+   "step": "type a right one",
+   "why": "never: /every 5th minute past hour 9 on Monday/i.test(document.body.innerText)",
+   "alone": "fails alone at type a right one",
+   "errors": [
+    "TypeError: Cannot read properties of null (reading 'style')",
+    "TypeError: r is not a function"
+   ]
+  },
+  "history.pushState and replaceState": {
+   "step": "type a right one",
+   "why": "never: /every 5th minute past hour 9 on Monday/i.test(document.body.innerText)",
+   "alone": "fails alone at type a right one",
+   "errors": [
+    "TypeError: Cannot read properties of null (reading 'style')",
+    "TypeError: window.history.replaceState is not a function"
+   ]
+  }
+ },
+ "startOk": true,
+ "end": true,
+ "same": [
+  1,
+  1,
+  1
+ ],
+ "before": [
+  "requestAnimationFrame",
+  "history.pushState and replaceState"
+ ],
+ "variants": {
+  "keys": {
+   "full": true,
+   "ok": true,
+   "adds": []
+  },
+  "zoom": {
+   "full": true,
+   "ok": true,
+   "adds": []
+  }
+ },
+ "fullSteps": [
+  "type a right one",
+  "type a wrong one",
+  "reload"
+ ],
+ "moves": [
+  "Navigation https://crontab.guru/",
+  "within historyApi https://crontab.guru/#*/5_9_*_*_1",
+  "within historyApi https://crontab.guru/#99_9_*_*_1",
+  "Navigation https://crontab.guru/"
+ ],
+ "hosts": [
+  "crontab.guru",
+  "rum.cronitor.io"
+ ],
+ "dialogs": 0
+}
