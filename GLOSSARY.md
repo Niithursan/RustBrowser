@@ -22,6 +22,10 @@ _Avoid_: Accent, highlight, brand colour
 A site, a username and a password the browser keeps for a profile and fills in when asked. The interface calls the list of them "Passwords"; each row is one login.
 _Avoid_: Credential, account, saved password (for the whole row)
 
+**Stand-in**:
+What a password field of an own-engine tab holds after a person chose a **login** for it: a mark that it is filled, without the password. The browser puts the password in only as it sends the form.
+_Avoid_: Placeholder (a field's hint text), fake password, token
+
 ## Engines
 
 **Own engine**:
