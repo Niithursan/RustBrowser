@@ -2,7 +2,7 @@
 //! process (profile/toolbar), separate from the content engine. This fixture ends
 //! only its own disposable toolbar processes: first the toolbar's browser process,
 //! then the renderer of the toolbar that replaced it.
-use super::*;
+use super::{windows_validation::STALLED, *};
 use std::sync::{Arc, Mutex};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::Win32::{
@@ -127,7 +127,8 @@ impl Probe {
         if self.phase == 100 {
             return Ok(());
         }
-        if self.started.elapsed() > Duration::from_secs(120) {
+        // Room for several stalled steps; each step has its own limit.
+        if self.started.elapsed() > STALLED * 5 {
             return Err(format!(
                 "Toolbar fixture timed out at round {} phase {}",
                 self.round, self.phase
@@ -136,7 +137,7 @@ impl Probe {
         if self.phase == 13 {
             // Production shutdown after both recoveries: hidden at once, gone after the delay.
             match &self.app.session {
-                Some(_) if self.step.elapsed() > RETIRE_DELAY + Duration::from_secs(5) => {
+                Some(_) if self.step.elapsed() > RETIRE_DELAY + STALLED => {
                     return Err("Window did not close after toolbar recovery".into());
                 }
                 Some(_) => {}
@@ -229,7 +230,7 @@ impl Probe {
                 self.eval_toolbar(ADDRESS_PROBE)?;
                 self.phase = 2;
             }
-            20 if self.step.elapsed() > Duration::from_secs(10) => {
+            20 if self.step.elapsed() > STALLED => {
                 return Err("Responsive toolbar did not answer its health probe".into());
             }
             2 if value.is_some() => {
@@ -295,7 +296,7 @@ impl Probe {
                     ));
                     self.step = Instant::now();
                     self.phase = 4;
-                } else if self.step.elapsed() > Duration::from_secs(30) {
+                } else if self.step.elapsed() > STALLED {
                     return Err(format!(
                         "The toolbar was not replaced after its {kill:?} process ended"
                     ));
@@ -318,7 +319,7 @@ impl Probe {
                     ))?;
                     self.step = Instant::now();
                     self.phase = 6;
-                } else if self.step.elapsed() > Duration::from_secs(10) {
+                } else if self.step.elapsed() > STALLED {
                     return Err(format!(
                         "Replacement toolbar shows no restart notice: {value:?}"
                     ));
@@ -353,7 +354,7 @@ impl Probe {
                 }
                 self.phase = 7;
             }
-            6 if self.step.elapsed() > Duration::from_secs(15) => {
+            6 if self.step.elapsed() > STALLED => {
                 return Err("The replacement toolbar's address bar does not navigate".into());
             }
             // The failed view is destroyed only after the retirement delay.

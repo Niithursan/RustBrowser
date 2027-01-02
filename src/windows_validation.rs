@@ -87,7 +87,7 @@ fn terminate_engine(session: &Session) -> Result<(), String> {
 /// How long a step waits for a state before the fixture fails. Reaching the state
 /// ends the wait at once, so only a failing run takes this long. GitHub's Windows
 /// runners stall WebView2 for up to about 20 seconds at any step.
-const STALLED: Duration = Duration::from_secs(45);
+pub(super) const STALLED: Duration = Duration::from_secs(45);
 
 /// Shared driver: each test supplies its steps as a function of the phase.
 struct Probe {
