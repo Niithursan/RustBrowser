@@ -1,6 +1,7 @@
 # HTML, CSS and picture formats the form and script lists need
 
-Issue #400, for the decision in #401. Measured on 2027-01-01 on `main` at `c7e0591`, beside Edge 159.
+Issue #400, for the decision in #401. Measured on 2027-01-01 with the engine of `main` at `c7e0591`, beside
+Edge 159.
 This note gives facts. What is a proposal is marked as one.
 
 ## Summary
@@ -8,20 +9,21 @@ This note gives facts. What is a proposal is marked as one.
 - **Milestone 3 (scripts off) needs one big thing: SVG pictures.** They are missing on GOV.UK,
   Wikipedia, Hacker News and the Arch Linux forums. On GOV.UK they are all that the search button
   shows.
-- **With SVG come two CSS features:** `mask-image`, without which Wikipedia's icons are solid black
-  squares, and `background-size`, which the same pictures use.
+- **With SVG come a few CSS features:** `mask-image`, without which Wikipedia's icons are solid black
+  squares, and `background-size`, which the same pictures use. Hacker News' vote arrows also need several
+  backgrounds and a gradient in one declaration.
 - Two smaller things show on GOV.UK: `clip-path` or `clip` (a hidden heading lies over the first
   tick box of the news filter) and turning with `transform` (arrows point the wrong way).
 - Apart from those, the layout of the form list's pages that could be seen is right, at 100% and
   at 150% zoom.
 - **Milestone 4 (scripts on) adds four small features with a large effect:** `@layer` (crates.io
-  has almost no styles without it), `hsl()` colours, the `disabled` attribute of `<link>` (code
+  has almost no styles without it), `hsl()` colours, style sheets that a script switches off (code
   words in the Rust Book cannot be read without it), and `:where()` with `:is()`.
 - **Web fonts are needed for icons on one site only:** the Go Playground. Without its icon font the
   words "arrow_drop_down" stand in its menu. On the other sites web fonts change only letter shapes
   and line breaks.
-- **WebP is needed for one picture of the form list:** LWN's logo. Wikipedia sends PNG to a client
-  that does not say it takes WebP, as ours does.
+- **WebP is needed for one picture of the form list:** LWN's logo. Wikipedia sends WebP to
+  Edge, but should send PNG to us, because our requests do not name WebP.
 - No site uses SVG filters, patterns, animations, scripts or `<foreignObject>` in what it shows.
 - Not seen at all: SourceHut, DuckDuckGo's results, every page behind a sign-in. See "Not checked".
 
@@ -79,7 +81,7 @@ also needs `run.mjs` from the branch `research/script-needs`. `own.rs` is a smal
 Nothing visible was lost on these sites for lack of `@layer`, nested rules, `hsl()`, `:is()` or
 `:has()`. `:where()` changes only the colour of three texts on a Wikipedia article.
 
-By site, what is left once SVG, masks and `background-size` are there: **Arch Linux forums** and
+By site, what is left once SVG, masks, `background-size`, several backgrounds and gradients are there: **Arch Linux forums** and
 **Hacker News** nothing but fonts, **Debian Packages** nothing seen, **Wikipedia** the video box,
 **GOV.UK** the clipping, the turned arrows and decoration, **LWN** the WebP logo.
 
@@ -93,7 +95,7 @@ By site, what is left once SVG, masks and `background-size` are there: **Arch Li
 |---|---|---|---|
 | `@layer` | crates.io, every page | (b), badly: no colours, no columns, the search field is a tiny box. All sizes and colours of the site are variables set inside a layer. The words can still be read. With only the layers taken apart, the page looks nearly right | Measured, both ways |
 | Inline `<svg>` | Rust Book: menu, theme, **search**, print, source, previous and next chapter. crontab.guru: logo | **(a)** with the mouse: nothing shows where the Rust Book's search button is. The keyboard shortcut for it remains | Measured |
-| `disabled` on `<link rel=stylesheet>` | Rust Book: dark code themes that are switched off | (b), badly: code words inside sentences are black on black, code blocks are dark | Measured |
+| Style sheets switched off by a script (`disabled` of a `<link>`) | Rust Book: dark code themes. The site sends all of them switched on, and its script turns off those that do not fit | (b), badly: code words inside sentences are black on black, code blocks are dark | Measured |
 | `hsl()` colours | Rust Book | (b) the chapter list looks greyed out, notes have no background, a line too many under the title. All of this goes once the colours are rewritten | Measured, both ways |
 | `mask-image` with SVG | crates.io: **search button**, theme, next page, all small icons. GOV.UK: loupe beside each suggestion | (b) black squares and bars. The search button is an empty field | Measured |
 | `:where()` | crates.io | (b) links run into each other ("HomepageDocumentationRepository"), boxes stand without space between them | Measured, both ways |
@@ -109,7 +111,7 @@ By site, what is left once SVG, masks and `background-size` are there: **Arch Li
 | `<canvas>` | crates.io package page: chart of downloads | (b) an empty space. Belongs to the script interfaces, not here | Measured |
 | Long form of `text-decoration` (`underline 1px`) | Python documentation | (b) links in the text are told apart only by colour | Measured |
 | `<details>` that closes | crates.io package page | (c) three more links show. The Rust Book and Python use none | Measured |
-| WebP | Wikipedia, in Edge | Nothing: the same addresses give PNG to us. See below | Measured |
+| WebP | Wikipedia, in Edge | Nothing expected: the same kind of address should give PNG to us. See below | Reasoned |
 | AVIF | crates.io: small picture of a box | Nothing: a PNG is offered too | Measured |
 | `light-dark()`, `color-mix()`, `oklch()` | crates.io | (c) `light-dark()` colours the words of code on a package page, the other two changed nothing seen | Measured |
 | `text-shadow`, `filter`, gradients, `aspect-ratio`, `rotate` and `translate` as properties, animations | crates.io: its decoration for the winter holidays. crontab.guru: glow | (c) | Measured |
@@ -170,8 +172,10 @@ more on those of milestone 4. Most of the 75 are small icons of crates.io and it
 ## WebP and what we ask for
 
 Wikipedia's picture server sends WebP under addresses ending in `.png` to Edge. The same kind of
-address gave PNG when milestone 2's pages were saved, by a client that does not name WebP. Our
-request says `image/png,image/jpeg,image/gif` (`request-rules/src/question.rs`). So whoever adds
+address gave PNG when milestone 2's pages were saved, by a client that
+asks for `*/*` and names no kind. Our
+request says `image/png,image/jpeg,image/gif` (`request-rules/src/question.rs`). So PNG is what
+to expect, though our own request was not tried. Whoever adds
 WebP to that line will get it from Wikipedia for nearly every picture, and from then on needs it.
 LWN's logo is a `.webp` file whatever one asks for.
 
@@ -190,7 +194,7 @@ published a review (`cargo vet`) was not checked.
 |---|---|---|---|---|
 | `resvg` | 0.51.0, 2026-12-07 | Apache-2.0 or MIT | Forbidden | Draws a file with `tiny-skia`, a second rasteriser beside ours |
 | `usvg` | 0.51.0, 2026-12-07 | Apache-2.0 or MIT | Forbidden | Turns a file into plain paths, 18,000 lines. Text and the system's fonts are on by default and can be turned off. **Its default rule for `<image>` reads files from the disk**, which has to be replaced. Nesting limit 1,024 |
-| `tiny-skia` | 0.12.0, 2026-02-02 | BSD-3-Clause | About 150 lines with it | We have 0.11.4 on Linux only, in the browser, not in the page program |
+| `tiny-skia` | 0.12.0, 2026-02-02 | BSD-3-Clause | About 150 lines with it | 0.11.4 is in our lock file through `winit`, for window frames on Linux, not in the page program |
 | `roxmltree` | 0.21.3, 2026-12-11 | MIT or Apache-2.0 | Forbidden | XML reader of `usvg`. Has a limit for nodes, off by default |
 | `svgtypes` | 0.16.2, 2026-11-04 | Apache-2.0 or MIT | Forbidden | Reads only values: paths, `transform`, colours, lengths. 6,300 lines. Brings `kurbo` |
 | `kurbo` | 0.13.2, 2026-12-17 | Apache-2.0 or MIT | None found | Curves, arcs and outlines of strokes. 24,000 lines |
@@ -207,7 +211,7 @@ outer packing (Brotli and a changed order of the outlines). The font inside goes
 | `otf-fonts-woff` | 0.12.0, 2026-12-30 | Apache-2.0 | Says none, not checked | First published 2026-12-02, hardly used |
 | `woofwoof` | 1.0.2, 2026-01-02 | MIT or Apache-2.0 | Yes | Calls Google's C++ code |
 | `allsorts` | 0.17.0, 2026-05-13 | Apache-2.0 | Yes, 37 places | A whole font library, 59,000 lines |
-| `brotli-decompressor` | 6.4.3, 2027-01-01 | BSD-3-Clause and MIT | Forbidden unless asked for | For `wuff`, 29,000 lines |
+| `brotli-decompressor` | 6.4.3, 2027-01-01 | BSD-3-Clause or MIT | Forbidden unless asked for | For `wuff`, 29,000 lines |
 
 **WebP**
 
@@ -236,7 +240,9 @@ These are suggestions for #401, not decisions.
 **Milestone 4**
 
 6. `@layer`, `hsl()` with the other ways to write a colour, `disabled` on `<link>`, `:where()` and
-   `:is()`. They need no new library and repair two sites. `hsl()` and `disabled` look small.
+   `:is()`. They need no new library and repair two sites. `hsl()` looks small. `disabled` is more
+   than an attribute in the HTML: a script has to be able to switch off a style sheet that is
+   already loaded, and the page then needs new styles. So it belongs with the script interfaces too.
 7. `min-content`, `max-content` and `fit-content`, `clip-path: polygon()`, the long form of
    `text-decoration`, and linear gradients and text inside SVG.
 8. Web fonts: either read WOFF2 for the Go Playground's three arrows, or accept that exception. A
@@ -272,8 +278,10 @@ If it learns sizes and gradients but not SVG, the logo is lost. So these have to
   reached by the site's own redirects. Nothing was done to get past it.
 - #359 lists DuckDuckGo's HTML version as well. It answered the one search made here with a picture
   puzzle. That was a headless Edge and may not happen to a person.
-- Decision record 0012 says that no site needs a web font for its icons. That holds for the reading
-  list and the form list as far as seen, but not for the Go Playground.
+
+**To look at again for milestone 4, not wrong:** decision record 0012 says that no site on the
+reading list needs a web font for its icons. That also holds for the form list as far as seen. The
+Go Playground, on the script list, does need one.
 
 ## Not checked
 
@@ -290,6 +298,7 @@ If it learns sizes and gradients but not SVG, the logo is lost. So these have to
   closes.
 - **Wikipedia's search results and GOV.UK's search results**, closed by `robots.txt`.
 - **Go Playground's output.** Pressing Run sends the program to the site, so it was not pressed.
+- Which kind of picture Wikipedia sends for exactly our request.
 - Dark pages, narrow windows, other languages, and how the pages look while they load.
 - At 150% zoom the two engines were compared by eye on 17 pages. Single features were switched off
   only at 100%.
