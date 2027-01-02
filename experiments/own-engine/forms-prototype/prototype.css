@@ -1,0 +1,65 @@
+/* PROTOTYPE, throwaway. */
+#menu-backdrop::after{display:none}
+body{padding-bottom:44px}
+#pa,#clip{position:fixed;top:var(--chrome-height);left:0;right:0;bottom:44px}
+#pa{overflow:auto;background:#fff;color:#1b1b1b;z-index:1;outline:0}
+#clip{overflow:hidden;pointer-events:none;z-index:2}#clip>*{pointer-events:auto}
+#pa.dim::after{content:'';position:fixed;inset:var(--chrome-height) 0 44px;background:rgba(0,0,0,.35)}
+.site{max-width:860px;margin:0 auto;padding:20px 32px 40px;font:16px/1.5 'Liberation Serif','Times New Roman',serif;cursor:default}
+.site h1{font-size:26px;margin:0 0 4px}.site h2{font-size:18px;margin:18px 0 6px}.site p{margin:0 0 10px}
+.site .r{display:flex;gap:10px;align-items:center;margin:0 0 9px}.site .r>b{width:150px;font-weight:400}
+.site small{color:#555}.site table{border-collapse:collapse}.site td{border:1px solid #aaa;padding:3px 10px;white-space:pre-wrap}
+.lnk{color:#0645ad;text-decoration:underline;cursor:pointer}
+/* Controls as the page draws them: today's look on the Forms test page. */
+.f{display:inline-block;box-sizing:border-box;border:1px solid #767676;background:#fff;color:#000;font:14px/20px 'Liberation Sans',Arial,sans-serif;padding:2px 5px;width:230px;height:26px;overflow:hidden;white-space:pre;cursor:text;vertical-align:middle}
+.f.area{height:92px;width:420px;white-space:pre-wrap;overflow-wrap:break-word;overflow-y:auto}
+.f.own{height:40px;line-height:34px;font-size:18px;border:2px solid #0b0c0c;padding:0 8px;width:320px}
+.f.off{background:#f4f4f4;color:#777;border-color:#ccc;cursor:default}
+.ph{color:#757575}
+.s{display:inline-flex;align-items:center;box-sizing:border-box;border:1px solid #767676;background:#fff;color:#000;font:14px/20px 'Liberation Sans',Arial,sans-serif;height:26px;padding:0 6px;min-width:150px}
+.s i{margin-left:auto;padding-left:10px;font:10px sans-serif}
+.b{display:inline-block;border:1px solid #767676;border-radius:3px;background:#efefef;color:#000;font:14px/20px 'Liberation Sans',Arial,sans-serif;padding:2px 9px}
+.b.down{background:#cfcfcf}.b.wait{color:#888}
+.b.main{background:#00703c;color:#fff;border-color:#00703c;font-size:18px;padding:7px 14px;border-radius:0}
+.k{display:inline-flex;width:13px;height:13px;border:1px solid #767676;background:#fff;align-items:center;justify-content:center;font:bold 12px/1 sans-serif;color:#fff;border-radius:2px;flex-shrink:0}
+.k.round{border-radius:50%}.k.on{background:#0067c0;border-color:#0067c0}.k.round.on{background:#fff;box-shadow:inset 0 0 0 3px #fff,inset 0 0 0 9px #0067c0}
+.t{display:inline-flex;gap:6px;align-items:center;margin-right:16px;font:15px 'Liberation Serif',serif}
+.gov{display:flex;align-items:center;gap:12px;font:19px 'Liberation Sans',Arial,sans-serif;margin:0 0 8px}
+.gov .k{width:38px;height:38px;border:2px solid #0b0c0c;border-radius:50%;background:#fff;box-shadow:none}.gov .k.on{background:#fff;border-color:#0b0c0c;box-shadow:inset 0 0 0 8px #fff,inset 0 0 0 30px #0b0c0c}
+/* Caret and marked text inside a field. */
+.caret{position:relative}.caret::after{content:'';position:absolute;left:0;top:.05em;height:1.15em;border-left:1px solid #000;animation:bl 1.06s steps(1) infinite}
+@keyframes bl{50%{opacity:0}}
+.m{background:#b4d5fe}.away .m{background:#d4d4d4}.away .caret::after{display:none}
+/* Which control has the keyboard. A page's own style wins, as on the two big buttons. */
+body[data-v=A] .foc{outline:2px solid #101010;outline-offset:0;box-shadow:0 0 0 4px #fff}
+body[data-v=B] .foc{outline:3px solid #1a66d6;outline-offset:1px}
+.away .foc{outline-color:transparent!important}
+.gov .k.foc{outline:0!important;box-shadow:0 0 0 5px #fd0!important}.gov .k.on.foc{box-shadow:inset 0 0 0 8px #fff,inset 0 0 0 30px #0b0c0c,0 0 0 5px #fd0!important}
+body[data-v=C] .foc{outline:2px solid var(--accent);outline-offset:2px;box-shadow:0 0 0 2px #444}
+/* C: a box of the browser's own lies over the field being typed in. */
+body[data-v=C] .f.foc{background:var(--field);color:var(--text);border:1px solid var(--accent);border-radius:6px;font-family:var(--ui);outline-offset:0;box-shadow:var(--shadow)}
+body[data-v=C] .f.foc .caret::after{border-color:var(--accent)}body[data-v=C] .f.foc .m{background:color-mix(in srgb,var(--accent) 35%,transparent)}
+/* Lists. */
+.list{position:absolute;overflow:auto;box-sizing:border-box;border:1px solid #767676;background:#fff;color:#000;font:14px/22px 'Liberation Sans',Arial,sans-serif;cursor:default}
+.list div{padding:0 8px;white-space:nowrap}.list .hot{background:#0067c0;color:#fff}
+.list.browser{position:fixed;z-index:70;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:4px;box-shadow:var(--shadow);font:13px/28px var(--ui)}
+.list.browser div{border-radius:5px}.list.browser .hot{background:var(--hover);box-shadow:inset 3px 0 0 var(--accent);color:var(--text)}
+.list.find{width:340px;padding:0;display:flex;flex-direction:column;overflow:hidden}.list.find .q{padding:10px 12px;border-bottom:1px solid var(--line);font-size:14px;line-height:20px}.list.find .rows{overflow:auto;padding:4px}
+.list.find .q .ph{color:var(--secondary)}.list.find .caret::after{border-color:var(--accent)}
+/* What the browser itself draws. */
+#pa.browser{background:var(--surface);color:var(--text)}
+.own-msg{padding:max(48px,12vh) 48px 40px;max-width:680px;font:15px/1.5 var(--ui)}
+.own-msg h1{font:600 22px/1.3 var(--display);margin:0 0 12px}.own-msg p,#card p{margin:0 0 8px}
+.hint{color:var(--secondary);font-size:13px}.acts{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
+.primary{background:var(--text)!important;color:var(--surface)!important;border-color:var(--text)!important}
+#card{position:fixed;z-index:50;width:420px;padding:16px;border:1px solid var(--line);border-radius:10px;background:var(--panel);box-shadow:var(--shadow);font:13px/1.5 var(--ui)}
+#card h2{margin:0 0 6px;font-size:15px}#card .acts{justify-content:flex-end;margin-top:12px}
+#ask-bar{display:flex;align-items:center;gap:10px;padding:6px 10px 6px 16px;border-top:1px solid var(--line);background:var(--strip);font-size:13px}#ask-bar span{flex:1}
+#eng-chip{flex-shrink:0;height:28px;margin-left:4px;padding:0 10px;border:1px solid var(--field-line);border-radius:14px;background:transparent;font-size:12px;font-weight:600;white-space:nowrap}
+#pm{position:fixed;z-index:80;width:220px;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--panel);box-shadow:var(--shadow)}
+#pm button{display:flex;align-items:center;width:100%;height:32px;padding:0 12px;border:0;background:transparent;text-align:left}#pm button span{margin-left:auto;color:var(--secondary)}
+#pm button:hover:not(:disabled){background:var(--hover)}#pm hr{border:0;height:1px;margin:4px 0;background:var(--line)}
+/* The prototype's own bar: not part of the design. */
+#proto{position:fixed;z-index:60;left:0;right:0;bottom:0;height:44px;display:flex;align-items:center;gap:8px;padding:0 12px;background:#ff2e88;color:#fff;font:600 12px var(--ui)}
+#proto button,#proto select{height:28px;background:#fff;color:#111;border:0;font-weight:600;flex-shrink:0}
+#what{flex:1;font-weight:400;overflow:hidden;line-height:1.25;max-height:36px}
