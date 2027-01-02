@@ -65,8 +65,12 @@ A page this project writes and ships with the browser for the own engine to open
 _Avoid_: Demo page, sample page, fixture
 
 **Saved page**:
-A private copy of a page from a site on the reading list, with its style sheets and pictures, that tests open instead of the live site. It guards against steps backwards and never shows that a site works.
+A private copy of a page from a site on the reading list or the form list, with its style sheets and pictures, that tests open instead of the live site. It is always the page that a visitor who is not signed in sees. It guards against steps backwards and never shows that a site works.
 _Avoid_: Snapshot, recording, fixture, test page (a page this project writes)
+
+**Imitated site**:
+A small site this project writes for its own test server that signs people in and answers forms the way a site on the form list does, without that site's text. It knows only what was noted about the real site, so it never shows that the real site works.
+_Avoid_: Fake site, mock, saved page (a copy of the real page), test page (shipped with the browser)
 
 **Must-pass list**:
 The public tests the own engine must keep passing. A test joins once it passes and leaves only with a written reason.
