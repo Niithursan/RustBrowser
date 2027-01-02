@@ -16,6 +16,8 @@ Amended on 2026-12-31 (#301): Windows' decision about a certificate no longer st
 
 Amended on 2027-01-01 (#366, decision record 0015): cookies follow the registrable domain, so the Public Suffix List is used for them, and only for them. Which page process may hold which page still goes by the exact origin. Not built yet.
 
+Amended again on 2027-01-01 (#367, decision record 0016): the same list also tells related hosts from other sites when a form is sent and in the `Sec-Fetch-Site` header. Of a site's Content Security Policy, `form-action` is followed. Not built yet.
+
 ## Considered Options
 
 - **Scheme and registrable domain, as Chromium and Firefox do**: rejected. It needs the Public Suffix List, about 10,600 rules to ship and keep current, and groups more than an exact origin. It would save starting a page process, about 45 ms, when moving between subdomains.
